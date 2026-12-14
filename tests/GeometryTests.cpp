@@ -194,6 +194,76 @@ int main(int argc, char** argv)
     try
     {
         geometry();
+        {
+            const Point start(20,20), end(50,25);
+            PhysObject body({first,second});
+            check(body.fracture({-10,5},{-1,5}).status==Status::NoChange, "outside start");
+            check(body.fracture({50,50},end).status==Status::TooSmall, "edge start");
+            check(body.fracturePreview(start,end).size()==5 && body.size()==2,"preview modified mesh");
+            const auto result=body.fracture(start,end);
+            check(result.detached.empty() && body.size()==6, "two splits in one face");
+            auto verify=[&](){
+                check(std::abs(validate(body)-10000)<0.01, "area after two point fracture");
+                int sides=0;
+                for (std::size_t i=0;i<body.size();++i)
+                {
+                    const auto& t=body.triangle(i);
+                    for (std::size_t e=0;e<3;++e)
+                    {
+                        if (!t.cracked(e)) continue;
+                        const auto a=t.vertices()[e].position, b=t.vertices()[(e+1)%3].position;
+                        check((a==start && b==end)||(a==end && b==start), "wrong crack");
+                        check(!body.neighbors(i)[e], "unbroken link");
+                        ++sides;
+                    }
+                }
+                check(sides==2, "both sides of crack");
+            };
+            verify();
+            check(body.fracture({35,15}).status==Status::Cut, "repeat subdivision");
+            verify();
+        }
+        for (Point end : {Point(20,20),Point(80,80),Point(10,10),Point(-10,40)})
+        {
+            PhysObject body({first,second});
+            const auto r=body.fracture({20,20},end);
+            check(r.detached.empty() && body.size()==4 && validate(body)==10000, "first split only");
+            for (std::size_t i=0;i<body.size();++i)
+                for (std::size_t e=0;e<3;++e)
+                    check(!body.triangle(i).cracked(e), "false crack");
+        }
+        {
+            PhysObject body({first,second});
+            const Point start(-20,25), end(30,25), entry(0,25);
+            check(body.fracture({-10,10},{10,-10}).status==Status::NoChange,"touch only");
+            check(body.fracture({-10,0},{80,0}).status==Status::NoChange,"along boundary");
+            auto spans=body.clippedStroke(start,end);
+            check(spans.size()==1 && spans.front().from==entry && spans.front().to==end,"entry point");
+            auto preview=body.fracturePreview(start,end);
+            auto r=body.fracture(start,end);
+            check(r.status==Status::Cut && r.detached.empty(),"outside to inside");
+            check(body.size()==preview.size()+1 && validate(body)==10000,"outside preview");
+            int sides=0;
+            for (std::size_t i=0;i<body.size();++i)
+                for (std::size_t e=0;e<3;++e)
+                {
+                    const auto& t=body.triangle(i);
+                    if (!t.cracked(e)) continue;
+                    const auto a=t.vertices()[e].position, b=t.vertices()[(e+1)%3].position;
+                    check((a==entry && b==end)||(a==end && b==entry),"wrong outside crack");
+                    ++sides;
+                }
+            check(sides==2,"missing crack sides");
+        }
+        {
+            PhysObject body({first,second});
+            const Point start(120,35), end(-10,35);
+            auto spans=body.clippedStroke(start,end);
+            check(spans.size()==2 && spans.front().from==Point(100,35) &&
+                  spans.back().to==Point(0,35),"reverse entry across faces");
+            auto r=body.fracture(start,end);
+            check(r.detached.size()==1 && validate(body)+validate(*r.detached[0])==10000,"through cut");
+        }
         settings();
         if (argc == 2 && std::string(argv[1]) == "--render") render();
         check(Game::drawable_objects.empty(), "dangling draw registration");

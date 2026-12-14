@@ -19,9 +19,18 @@ public:
     const Neighbors& neighbors(std::size_t index) const { return graph_.at(index); }
 
     // Keep the largest component here. The caller owns all detached objects.
+    std::optional<std::size_t> hitTest(Point p) const;
+    struct Stroke { Point from, to; };
+    // Ordered pieces of the finite stroke inside this mesh.
+    std::vector<Stroke> clippedStroke(Point start, Point end) const;
+    // Replacement faces for a local gesture or the crossed faces on outside entry.
+    std::vector<Triangle::Vertices> fracturePreview(Point start, Point end) const;
+    [[nodiscard]] SplitResult fracture(Point start, Point end);
+    [[nodiscard]] SplitResult fracture(Point p);
     [[nodiscard]] SplitResult split(Point from, Point to);
 
 private:
+    double tolerance() const;
     PhysObject() = default;
     std::vector<std::unique_ptr<Triangle>> triangles_;
     std::vector<Neighbors> graph_;

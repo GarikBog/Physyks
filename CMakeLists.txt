@@ -48,7 +48,7 @@ add_executable(physycs_kursovaya src/main.cpp config.ini)
 target_link_libraries(physycs_kursovaya PRIVATE game_core)
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT physycs_kursovaya)
 
-add_executable(split_demo EXCLUDE_FROM_ALL examples/SplitDemo.cpp)
+add_executable(split_demo examples/SplitDemo.cpp)
 target_link_libraries(split_demo PRIVATE game_core)
 
 option(PHYS_BUILD_TESTS "Build geometry tests" OFF)

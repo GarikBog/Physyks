@@ -285,6 +285,174 @@ PhysObject::PhysObject(const std::vector<Vertices>& mesh, Triangle::Texture text
         throw std::invalid_argument("Initial mesh must be connected by shared edges");
 }
 
+std::optional<std::size_t> PhysObject::hitTest(Point p) const
+{
+    if (!std::isfinite(p.x) || !std::isfinite(p.y)) return {};
+    for (Index i = 0; i < size(); ++i)
+    {
+        const auto& v = triangle(i).vertices();
+        const auto a = v[0].position, b = v[1].position, c = v[2].position;
+        const double x = side(a,b,p), y = side(b,c,p), z = side(c,a,p);
+        if (std::min({x,y,z}) >= 0 || std::max({x,y,z}) <= 0) return i;
+    }
+    return {};
+}
+
+namespace
+{
+    // Strict interior only: a tip on an edge cannot produce three valid faces.
+    bool divide(const Vertices& face, Point p, std::array<Vertices,3>& children)
+    {
+        const auto tip = interpolate(face,p);
+        const double winding = side(face[0].position,face[1].position,face[2].position);
+        for (Index e=0; e<3; ++e)
+        {
+            const auto& a=face[e];
+            const auto& b=face[(e+1)%3];
+            if (side(a.position,b.position,p)*winding <= 0) return false;
+            children[e]={tip,a,b};
+            if (!Triangle::valid(children[e])) return false;
+        }
+        return true;
+    }
+
+}
+
+double PhysObject::tolerance() const
+{
+    float scale = 1.f;
+    for (const auto& triangle : triangles_)
+        for (const auto& v : triangle->vertices())
+            scale = std::max({scale, std::abs(v.position.x), std::abs(v.position.y)});
+    return 2.0 * std::numeric_limits<float>::epsilon() * scale;
+}
+
+std::vector<PhysObject::Stroke> PhysObject::clippedStroke(Point start, Point end) const
+{
+    std::vector<Stroke> spans;
+    const double eps = tolerance();
+    if (!std::isfinite(distance(start,end)) || distance(start,end)<=eps) return spans;
+    for (Index i=0; i<size(); ++i)
+    {
+        const auto& v = triangle(i).vertices();
+        const auto hits = clip(v,start,end,eps);
+        if (hits.size()!=2) continue;
+        auto a=hits[0], b=hits[1];
+        bool boundary=false;
+        for (Index e=0; e<3; ++e)
+        {
+            if (neighbors(i)[e]) continue;
+            const auto x=v[e].position, y=v[(e+1)%3].position;
+            const double limit=eps*distance(x,y);
+            if (std::abs(side(x,y,a))<=limit && std::abs(side(x,y,b))<=limit)
+                boundary=true;
+        }
+        if (boundary) continue;
+        if (distance(start,b)<distance(start,a)) std::swap(a,b);
+        spans.push_back({a,b});
+    }
+    std::sort(spans.begin(),spans.end(),[&](const Stroke& a,const Stroke& b){
+        return distance(start,a.from)<distance(start,b.from);
+    });
+    return spans;
+}
+
+std::vector<Triangle::Vertices> PhysObject::fracturePreview(Point start, Point end) const
+{
+    const auto hit = hitTest(start);
+    std::array<Vertices,3> first;
+    if (!hit)
+    {
+        if (clippedStroke(start,end).empty()) return {};
+        const double eps=tolerance();
+        std::vector<Face> faces;
+        for (Index i=0; i<size(); ++i)
+            if (!subdivide(triangle(i),i,start,end,eps,faces)) return {};
+        std::vector<Vertices> preview;
+        for (const auto& face : faces)
+            if (face.original==noIndex || face.fresh[0] || face.fresh[1] || face.fresh[2])
+                preview.push_back(face.vertices);
+        return preview;
+    }
+    if (!divide(triangle(*hit).vertices(), start, first)) return {};
+
+    std::vector<Vertices> result(first.begin(), first.end());
+    if (start == end || !std::isfinite(end.x) || !std::isfinite(end.y)) return result;
+    for (Index i = 0; i < first.size(); ++i)
+    {
+        std::array<Vertices,3> second;
+        if (!divide(first[i], end, second)) continue;
+        result[i] = second[0];
+        result.push_back(second[1]);
+        result.push_back(second[2]);
+        break;
+    }
+    return result;
+}
+
+PhysObject::SplitResult PhysObject::fracture(Point p)
+{
+    return fracture(p,p);
+}
+
+PhysObject::SplitResult PhysObject::fracture(Point start, Point end)
+{
+    using Status = SplitResult::Status;
+    const auto hit = hitTest(start);
+    if (!hit)
+    {
+        if (clippedStroke(start,end).empty()) return {};
+        // split clips each face from the original line, avoiding rounding at shared edges.
+        return split(start,end);
+    }
+    const auto replacement = fracturePreview(start,end);
+    if (replacement.empty()) return {Status::TooSmall,{}};
+
+    // Both tips are internal. The faces still connect around either tip.
+    // Preserve old cracks on the original boundary and all unaffected faces.
+    std::vector<Face> faces;
+    faces.reserve(size()-1+replacement.size());
+    const auto& old = triangle(*hit);
+    const auto& v = old.vertices();
+    for (Index i = 0; i < size(); ++i)
+    {
+        if (i != *hit)
+        {
+            faces.push_back({triangle(i).vertices(),triangle(i).cracks_,i});
+            continue;
+        }
+        for (const auto& child : replacement)
+        {
+            Face face{child};
+            for (Index e = 0; e < 3; ++e)
+            {
+                const auto key = edgeKey(child[e].position,child[(e+1)%3].position);
+                face.cracked[e] = replacement.size()==5 && key==edgeKey(start,end);
+                for (Index k = 0; k < 3; ++k)
+                    if (old.cracked(k) && key==edgeKey(v[k].position,v[(k+1)%3].position))
+                        face.cracked[e] = true;
+            }
+            faces.push_back(face);
+        }
+    }
+
+    bool changed = false;
+    auto links = buildGraph(faces,changed);
+    std::vector<std::unique_ptr<Triangle>> next(faces.size());
+    for (Index i = 0; i < faces.size(); ++i)
+        if (faces[i].original == noIndex)
+            next[i] = std::make_unique<Triangle>(faces[i].vertices,old.texture());
+    for (Index i = 0; i < faces.size(); ++i)
+    {
+        if (faces[i].original != noIndex)
+            next[i] = std::move(triangles_[faces[i].original]);
+        next[i]->cracks_ = faces[i].cracked;
+    }
+    triangles_ = std::move(next);
+    graph_ = std::move(links);
+    return {Status::Cut,{}};
+}
+
 PhysObject::SplitResult PhysObject::split(Point from, Point to)
 {
     using Status = SplitResult::Status;
@@ -293,11 +461,7 @@ PhysObject::SplitResult PhysObject::split(Point from, Point to)
         throw std::invalid_argument("Non-finite cut");
     if (from == to) return {};
 
-    float scale = 1.f;
-    for (const auto& triangle : triangles_)
-        for (const auto& v : triangle->vertices())
-            scale = std::max({scale, std::abs(v.position.x), std::abs(v.position.y)});
-    const double eps = 2.0 * std::numeric_limits<float>::epsilon() * scale;
+    const double eps = tolerance();
     if (distance(from, to) <= eps) return {};
 
     // Build the proposed mesh before touching the live objects or their draw registrations.

@@ -9,14 +9,10 @@ class IDrawableObject
 {
 public:
 	IDrawableObject();
-	~IDrawableObject();
+	virtual ~IDrawableObject();
 
 	virtual void Draw(sf::RenderWindow& window);
 protected:
-	void AddDrawableSprite(sf::Sprite* sprite);
-	void RemoveDrawableSprite(sf::Sprite* sprite);
-private:
-	std::vector<sf::Sprite* > sprites_to_draw;
 };
 
 #endif // !DRAWABLE_OBJECT

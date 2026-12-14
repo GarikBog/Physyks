@@ -2,6 +2,7 @@
 #define GAME
 
 #include <vector>
+#include "Config.h"
 #include "ClickableObject.h"
 #include "DrawableObject.h"
 

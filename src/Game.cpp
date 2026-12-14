@@ -35,6 +35,7 @@ void Game::UnregisterDrawableObject(IDrawableObject* obj)
 
 void Game::Initialize()
 {
+	ReloadConfig();
 	window = new sf::RenderWindow(
 		sf::VideoMode(window_width, window_height),
 		"PhysycsKursovaya - SFML 2.6.2",
@@ -57,7 +58,11 @@ void Game::Run()
                 window->close();
                 
             }
-            if (event.type == sf::Event::MouseButtonPressed)
+            else if (event.type == sf::Event::KeyPressed && event.key.code == sf::Keyboard::F5)
+            {
+                ReloadConfig();
+            }
+            else if (event.type == sf::Event::MouseButtonPressed)
             {
                 sf::Vector2f mouse_pos(event.mouseButton.x, event.mouseButton.y);
                 for (const auto& obj : clickable_objects)

@@ -26,6 +26,8 @@ FetchContent_MakeAvailable(SFML)
 set(GAME_SOURCES
     src/Game.h
     src/Game.cpp
+    src/FractureSolver.cpp
+    src/FractureSolver.h
     src/Config.h
     src/Config.cpp
     src/Triangle.h

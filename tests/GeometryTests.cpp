@@ -1,4 +1,5 @@
 #include "Game.h"
+#include "FractureSolver.h"
 #include "PhysObject.h"
 
 #include <algorithm>
@@ -170,10 +171,78 @@ namespace
         window.close();
     }
 
+    void propagation()
+    {
+        FractureSolver solver;
+        FractureMaterial m;
+        {
+            PhysObject body({first,second});
+            solver.begin(body,{{0,30},{1,0},2},m,42);
+            check(!solver.active(), "weak impact");
+            solver.begin(body,{{-50,30},{100,0},150},m,42);
+            check(solver.preview(body)->from==Point(0,30), "free approach");
+            auto result=solver.step(body);
+            check(result.detached.size()==1 && !solver.active(), "through impact stop");
+            check(std::abs(validate(body)+validate(*result.detached.front())-10000)<0.02,"split area");
+        }
+        {
+            PhysObject body({first,second});
+            check(body.split({40,10},{40,70}).status==Status::Cut,"old crack");
+            solver.begin(body,{{5,35},{1,0},100},m,42);
+            check(solver.preview(body)->to==Point(40,35),"old crack endpoint");
+            check(solver.step(body).status==Status::Cut && !solver.active(),"old crack stop");
+            validate(body);
+        }
+        {
+            PhysObject body({first,second});
+            FractureMaterial hard=m;
+            hard.hardness=1;
+            solver.begin(body,{{5,30},{1,0},25},hard,1);
+            check(!solver.active(),"hardness threshold");
+            solver.begin(body,{{5,30},{1,0},25},m,1);
+            const auto base=solver.preview(body)->to.x;
+            hard.strength=1;
+            hard.hardness=m.hardness;
+            solver.begin(body,{{5,30},{1,0},25},hard,1);
+            check(solver.preview(body)->to.x<base,"strength effect");
+            const auto old=Game::config;
+            Game::config.minTriangleArea=5;
+            solver.begin(body,{{25,25},{-25,-24.99f},60},m,1);
+            check(solver.step(body).status==Status::Cut,"snap near corner");
+            check(!solver.active() && std::abs(validate(body)-10000)<0.01,"corner stop");
+            Game::config=old;
+        }
+        const Triangle::Vertices a{vertex(100,100),vertex(700,100),vertex(700,500)};
+        const Triangle::Vertices b{vertex(100,100),vertex(700,500),vertex(100,500)};
+        for (unsigned seed=0;seed<32;++seed)
+        {
+            PhysObject body({a,b});
+            solver.begin(body,{{70,280},{300,0},300},m,seed);
+            double total=0;
+            int iterations=0;
+            while (solver.active())
+            {
+                auto before=solver.remaining();
+                auto result=solver.step(body);
+                check(solver.remaining()<before,"energy loss");
+                if (!result.detached.empty()) check(!solver.active(),"branches after split");
+                for (auto& part:result.detached) total+=validate(*part);
+                check(++iterations<100,"unbounded tree");
+            }
+            check(solver.count()>=3,"expected branching");
+            check(std::abs(total+validate(body)-240000)<0.5,"tree area");
+        }
+    }
+
     void settings()
     {
         const auto old = Game::config;
         const auto file = "test-geometry.ini";
+        std::ofstream(file) << "minTriangleArea=1\nhardness=1\nstrength=0.2\nretention=0.5\nalpha=60\nbranchLoss=4\nseed=21\n";
+        check(Game::LoadConfig(file) && Game::config.material.hardness==1 &&
+              Game::config.seed==21, "material settings");
+        std::ofstream(file) << "minTriangleArea=1\nretention=2\n";
+        check(!Game::LoadConfig(file) && Game::config.material.retention==0.5f,"invalid retention");
         std::ofstream(file) << "minTriangleArea = 50 # test\n";
         check(Game::LoadConfig(file) && Game::config.minTriangleArea == 50, "config load");
         std::ofstream(file) << "minTriangleArea = -1\n";
@@ -264,6 +333,7 @@ int main(int argc, char** argv)
             auto r=body.fracture(start,end);
             check(r.detached.size()==1 && validate(body)+validate(*r.detached[0])==10000,"through cut");
         }
+        propagation();
         settings();
         if (argc == 2 && std::string(argv[1]) == "--render") render();
         check(Game::drawable_objects.empty(), "dangling draw registration");

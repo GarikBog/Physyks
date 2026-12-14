@@ -1,6 +1,9 @@
 #include "Game.h"
+#include "FractureSolver.h"
 #include "PhysObject.h"
 
+#include <algorithm>
+#include <unordered_set>
 #include <cmath>
 #include <string>
 
@@ -11,8 +14,8 @@ namespace
     class SplitDemo
     {
     public:
-        SplitDemo(sf::RenderWindow& target, Triangle::Texture grid)
-            : window(target), texture(std::move(grid)),
+        explicit SplitDemo(sf::RenderWindow& target)
+            : window(target),
               cursor(window.mapPixelToCoords(sf::Mouse::getPosition(window)))
         {
             window.setKeyRepeatEnabled(false);
@@ -22,13 +25,16 @@ namespace
         void restart()
         {
             reset();
+            activeBody=nullptr;
+            impactIndex=0;
+            detached.clear();
             pieces.clear();
             const sf::Vertex a({100, 100}, sf::Vector2f{0, 0});
             const sf::Vertex b({700, 100}, sf::Vector2f{600, 0});
             const sf::Vertex c({700, 500}, sf::Vector2f{600, 400});
             const sf::Vertex d({100, 500}, sf::Vector2f{0, 400});
             std::vector<Triangle::Vertices> mesh{{a,b,c}, {a,c,d}};
-            pieces.push_back(std::make_unique<PhysObject>(mesh, texture));
+            pieces.push_back(std::make_unique<PhysObject>(mesh));
             updateTitle();
         }
 
@@ -41,7 +47,7 @@ namespace
                     handle(event);
                 if (!window.isOpen()) break;
 
-                window.clear(sf::Color(235, 240, 245));
+                window.clear(sf::Color(32, 36, 40));
                 drawMesh();
                 drawPreview();
                 window.display();
@@ -51,8 +57,12 @@ namespace
     private:
         enum class Tool { Idle, Cut, Triangle, Drag, Fracture };
         sf::RenderWindow& window;
-        Triangle::Texture texture;
+        std::unordered_set<const PhysObject*> detached;
         Point cursor;
+        FractureSolver solver;
+        PhysObject* activeBody=nullptr;
+        bool wire=false, stepping=false;
+        unsigned impactIndex=0;
         Tool tool = Tool::Idle;
         std::vector<Point> points;
         std::vector<std::unique_ptr<PhysObject>> pieces;
@@ -75,6 +85,7 @@ namespace
                 break;
             case sf::Event::MouseMoved:
                 cursor = window.mapPixelToCoords({event.mouseMove.x, event.mouseMove.y});
+                if (tool==Tool::Fracture) updateTitle();
                 break;
             case sf::Event::GainedFocus:
             case sf::Event::MouseEntered:
@@ -84,6 +95,7 @@ namespace
                 if (tool == Tool::Drag || tool == Tool::Fracture) reset();
                 break;
             case sf::Event::MouseButtonPressed:
+                if (activeBody) break;
                 if (event.mouseButton.button == sf::Mouse::Left)
                 {
                     reset(Tool::Fracture);
@@ -123,6 +135,24 @@ namespace
                 window.close();
             else if (key.scancode == sf::Keyboard::Scan::R)
                 restart();
+            else if (key.scancode == sf::Keyboard::Scan::T)
+            {
+                wire=!wire;
+                updateTitle();
+            }
+            else if (key.code == sf::Keyboard::Space)
+            {
+                if (activeBody) advance();
+                else { stepping=!stepping; updateTitle(); }
+            }
+            else if (activeBody)
+            {
+                if (key.code==sf::Keyboard::BackSpace)
+                {
+                    activeBody=nullptr;
+                    updateTitle("Stopped");
+                }
+            }
             else if (key.code == sf::Keyboard::F5)
                 updateTitle(Game::ReloadConfig() ? "Reloaded" : "Config error");
             else if (key.code == sf::Keyboard::BackSpace)
@@ -156,13 +186,12 @@ namespace
                 return updateTitle();
             }
 
-            // Map the checkerboard in world coordinates, also on overlapping triangles.
-            const auto vertex = [](Point p) { return sf::Vertex(p, sf::Color(255, 195, 91), p); };
+            const auto vertex = [](Point p) { return sf::Vertex(p, sf::Color::White, p-Point(100,100)); };
             const Triangle::Vertices face{vertex(points[0]), vertex(points[1]), vertex(cursor)};
             if (!Triangle::valid(face))
                 return updateTitle("Too small - retry B");
 
-            pieces.push_back(std::make_unique<PhysObject>(std::vector<Triangle::Vertices>{face}, texture));
+            pieces.push_back(std::make_unique<PhysObject>(std::vector<Triangle::Vertices>{face}));
             reset();
             updateTitle();
         }
@@ -190,47 +219,95 @@ namespace
             return nearest;
         }
 
+        void prepare(FractureSolver& simulation, PhysObject& obj, Point origin) const
+        {
+            const auto d=cursor-origin;
+            simulation.begin(obj,{origin,d,std::hypot(d.x,d.y)},Game::config.material,
+                             Game::config.seed+impactIndex);
+        }
+
         void fracture(Point origin)
         {
             auto* obj=strokeTarget(origin);
             if (!obj) return updateTitle("Outside");
-            auto result=obj->fracture(origin,cursor);
-            if (result.status != PhysObject::SplitResult::Status::Cut)
-                return updateTitle("Pick inside a triangle");
-            for (auto& part:result.detached) pieces.push_back(std::move(part));
-            updateTitle();
+            prepare(solver,*obj,origin);
+            if (!solver.active()) return updateTitle("Below threshold");
+            ++impactIndex;
+            activeBody=obj;
+            advance();
+        }
+
+        void advance()
+        {
+            do
+            {
+                auto result=solver.step(*activeBody);
+                collect(result);
+                if (!solver.active()) activeBody=nullptr;
+            } while (activeBody && !stepping);
+            updateTitle("Cuts "+std::to_string(solver.count())+
+                        " | E left "+std::to_string(int(solver.remaining())));
+        }
+
+        void collect(PhysObject::SplitResult& result)
+        {
+            for (auto& piece : result.detached)
+            {
+                detached.insert(piece.get());
+                pieces.push_back(std::move(piece));
+            }
         }
 
         void drawMesh()
         {
             const auto anchor=tool==Tool::Fracture ? points.front() : cursor;
-            auto* hovered=(tool==Tool::Idle || tool==Tool::Fracture) ? targetAt(anchor) : nullptr;
+            auto* hovered=wire ? targetAt(anchor) : nullptr;
             const auto hit=hovered ? hovered->hitTest(anchor) : std::nullopt;
+            sf::VertexArray fill(sf::Triangles), grid(sf::Lines);
+            sf::VertexArray outlines(sf::Triangles), cracks(sf::Triangles);
+            auto strip=[](sf::VertexArray& batch,Point a,Point b,Point offset,sf::Color color)
+            {
+                for (auto p : {a,b,b+offset,a,b+offset,a+offset})
+                    batch.append(sf::Vertex(p,color));
+            };
+
             for (const auto& obj:pieces)
+            {
+                const bool fragment=detached.contains(obj.get());
                 for (std::size_t i=0;i<obj->size();++i)
                 {
                     const auto& t=obj->triangle(i);
-                    auto face=t.vertices();
-                    const bool selected=obj.get()==hovered && hit==i;
-                    if (selected)
-                        for (auto& v:face) v.color=sf::Color(255,195,95);
-                    window.draw(face.data(),3,sf::Triangles,sf::RenderStates(t.texture().get()));
+                    const auto& face=t.vertices();
+                    const bool selected=hovered==obj.get() && hit==i;
+                    const auto shade=selected ? sf::Color(202,202,202) : sf::Color(168,168,168);
+                    for (const auto& v:face) fill.append({v.position,shade});
                     for (std::size_t e=0;e<3;++e)
                     {
-                        // Draw a seam without displacing the actual click point.
-                        if (pieces.size()>1 && !obj->neighbors(i)[e] && !t.cracked(e))
-                            drawSegment(face[e].position,face[(e+1)%3].position,sf::Color(235,240,245));
-                        if (t.cracked(e))
+                        const Point a=face[e].position, b=face[(e+1)%3].position;
+                        if (wire)
                         {
-                            drawSegment(face[e].position,face[(e+1)%3].position,sf::Color(240,70,38));
-                            continue;
+                            grid.append({a,sf::Color(114,114,114)});
+                            grid.append({b,sf::Color(114,114,114)});
                         }
-                        const auto color=
-                            selected ? sf::Color(255,168,35) : sf::Color(129,177,187);
-                        const sf::Vertex edge[]={{face[e].position,color},{face[(e+1)%3].position,color}};
-                        window.draw(edge,2,sf::Lines);
+                        // A separation creates two independent contours. Their vertices
+                        // can diverge after another cut, so never pair edges by equality.
+                        if (obj->neighbors(i)[e] && !t.cracked(e)) continue;
+                        const Point d=b-a;
+                        const float length=std::hypot(d.x,d.y);
+                        if (length==0) continue;
+                        Point n=Point(-d.y,d.x)/length;
+                        const Point inside=face[(e+2)%3].position-a;
+                        if (inside.x*n.x+inside.y*n.y<0) n=-n;
+                        if (fragment && !t.cracked(e))
+                            strip(outlines,a,b,n*4.f,sf::Color(255,174,48));
+                        strip(cracks,a-n,b-n,n*2.f,sf::Color(26,26,26));
                     }
                 }
+            }
+            window.draw(fill);
+            if (wire) window.draw(grid);
+            window.draw(outlines);
+            window.draw(cracks);
         }
 
         void cut(Point from, Point to)
@@ -243,8 +320,7 @@ namespace
                 auto result = pieces[i]->split(from, to);
                 if (result.status == PhysObject::SplitResult::Status::TooSmall)
                     ++skipped;
-                for (auto& piece : result.detached)
-                    pieces.push_back(std::move(piece));
+                collect(result);
             }
             reset();
             updateTitle(skipped ? "Too small: " + std::to_string(skipped) : "");
@@ -267,30 +343,30 @@ namespace
 
         void drawPreview() const
         {
+            if (activeBody)
+            {
+                if (auto next=solver.preview(*activeBody))
+                    drawSegment(next->from,next->to,sf::Color(255,196,40));
+            }
             if (points.empty()) return;
 
             if (tool==Tool::Fracture)
             {
                 const auto origin=points.front();
                 auto* obj=strokeTarget(origin);
-                const auto preview=obj ? obj->fracturePreview(origin,cursor)
-                                       : std::vector<Triangle::Vertices>{};
-                for (const auto& face : preview)
-                    for (std::size_t e=0; e<3; ++e)
-                    {
-                        const sf::Vertex line[]={{face[e].position,sf::Color::White},
-                            {face[(e+1)%3].position,sf::Color::White}};
-                        window.draw(line,2,sf::Lines);
-                    }
                 Point from=origin, to=cursor;
-                if (obj && !obj->hitTest(origin) && !preview.empty())
+                drawSegment(origin,cursor,sf::Color(80,130,175,160));
+                if (obj)
                 {
-                    const auto spans=obj->clippedStroke(origin,cursor);
-                    from=spans.front().from;
-                    to=spans.back().to;
-                    for (auto span:spans) drawSegment(span.from,span.to,sf::Color(240,70,38));
+                    FractureSolver preview;
+                    prepare(preview,*obj,origin);
+                    if (auto stroke=preview.preview(*obj))
+                    {
+                        from=stroke->from;
+                        to=stroke->to;
+                        drawSegment(from,to,sf::Color(245,70,38));
+                    }
                 }
-                else if (preview.size()==5) drawSegment(origin,cursor,sf::Color(240,70,38));
                 for (auto point : {from,to})
                 {
                     sf::CircleShape mark(4.f);
@@ -354,7 +430,13 @@ namespace
         {
             std::size_t count = 0;
             for (const auto& piece : pieces) count += piece->size();
-            std::string hint = "LMB drag crack | RMB cut | R reset | B triangle";
+            std::string hint = stepping ? "STEP | Space: next / toggle" : "LMB impact | RMB cut | T mesh | Space step | R reset";
+            if (tool==Tool::Fracture && !points.empty())
+            {
+                const auto d=cursor-points.front();
+                hint="Impact E "+std::to_string(int(std::hypot(d.x,d.y)))+
+                     " | Red: first cut";
+            }
             if (tool == Tool::Cut) hint = "C 1/2 | Backspace cancel";
             if (tool == Tool::Triangle) hint = "B " + std::to_string(points.size()) + "/3 | Backspace cancel";
             window.setTitle(hint + " | Pieces: " + std::to_string(pieces.size()) +
@@ -366,22 +448,7 @@ namespace
 int main()
 {
     Game::Initialize();
-    sf::Image grid;
-    grid.create(600, 400);
-    for (unsigned y = 0; y < 400; ++y)
-        for (unsigned x = 0; x < 600; ++x)
-        {
-            const bool dark = ((x / 50 + y / 50) % 2 == 0);
-            grid.setPixel(x, y, dark ? sf::Color(36, 82, 105) : sf::Color(67, 144, 153));
-        }
-    auto texture = std::make_shared<sf::Texture>();
-    if (!texture->loadFromImage(grid))
-    {
-        Game::End();
-        return 1;
-    }
-    texture->setRepeated(true);
-    SplitDemo demo(*Game::window, texture);
+    SplitDemo demo(*Game::window);
     demo.run();
     Game::End();
 }

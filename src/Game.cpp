@@ -4,6 +4,7 @@
 
 namespace Game
 {
+    sf::RenderWindow* window = nullptr;
     std::vector<IClickableObject*> clickable_objects;
     std::vector<IDrawableObject*> drawable_objects;
 }
@@ -54,6 +55,7 @@ void Game::Run()
                 (event.type == sf::Event::KeyPressed && event.key.code == sf::Keyboard::Escape))
             {
                 window->close();
+                
             }
             if (event.type == sf::Event::MouseButtonPressed)
             {
@@ -105,9 +107,11 @@ void Game::Run()
 		}
         window->display();
     }
+    End();
 }
 
 void Game::End()
 {
 	delete window;
+	window = nullptr;
 }

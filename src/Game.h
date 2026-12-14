@@ -20,7 +20,7 @@ namespace Game
 	inline const int window_width = 800;
 	inline const int window_height = 600;
 
-	sf::RenderWindow* window;
+	extern sf::RenderWindow* window;
 
 	void Initialize();
 	void Run();

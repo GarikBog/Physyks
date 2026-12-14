@@ -25,6 +25,12 @@ FetchContent_MakeAvailable(SFML)
 
 add_executable(physycs_kursovaya
     src/main.cpp
+    src/Game.h
+    src/Game.cpp
+    src/ClickableObject.h
+    src/ClickableObject.cpp
+    src/DrawableObject.h
+    src/DrawableObject.cpp
 )
 
 target_compile_features(physycs_kursovaya PRIVATE cxx_std_20)

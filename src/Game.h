@@ -1,31 +1,27 @@
-#ifndef GAME
-#define GAME
+#pragma once
 
-#include <vector>
-#include "Config.h"
 #include "ClickableObject.h"
+#include "Config.h"
 #include "DrawableObject.h"
+
+#include <memory>
+#include <vector>
 
 namespace Game
 {
-	extern std::vector<IClickableObject*> clickable_objects;
-	extern std::vector<IDrawableObject*> drawable_objects;
+    inline constexpr unsigned window_width = 800;
+    inline constexpr unsigned window_height = 600;
 
+    extern std::unique_ptr<sf::RenderWindow> window;
+    extern std::vector<IClickableObject*> clickable_objects;
+    extern std::vector<IDrawableObject*> drawable_objects;
 
-	void RegisterClickableObject(IClickableObject* obj);
-	void RegisterDrawableObject(IDrawableObject* obj);
-	void UnregisterClickableObject(IClickableObject* obj);
-	void UnregisterDrawableObject(IDrawableObject* obj);
+    void RegisterClickableObject(IClickableObject* obj);
+    void RegisterDrawableObject(IDrawableObject* obj);
+    void UnregisterClickableObject(IClickableObject* obj);
+    void UnregisterDrawableObject(IDrawableObject* obj);
 
-
-	inline const int window_width = 800;
-	inline const int window_height = 600;
-
-	extern sf::RenderWindow* window;
-
-	void Initialize();
-	void Run();
-	void End();
-
+    void Initialize();
+    void Run();
+    void End();
 }
-#endif // !GAME

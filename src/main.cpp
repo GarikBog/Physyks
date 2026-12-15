@@ -1,12 +1,7 @@
-#include <SFML/Graphics.hpp>
 #include "Game.h"
 
 int main()
 {
-	Game::Initialize();
-	
-	Game::Run();
-
-
-    return 0;
+    Game::Initialize();
+    Game::Run();
 }

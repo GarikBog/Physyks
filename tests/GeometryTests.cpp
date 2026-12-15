@@ -1,4 +1,5 @@
 #include "Game.h"
+#include "Catapulta.h"
 #include "PhysObject.h"
 #include "PhysObjectsFactory.h"
 
@@ -135,6 +136,27 @@ namespace
     {
         sf::RenderWindow window(sf::VideoMode(128, 128), "Geometry test", sf::Style::None);
         window.setVisible(false);
+        {
+            Spring spring({10,30}, {90,30});
+            sf::Texture sample;
+            check(sample.create(128,128), "spring frame");
+            const auto renderSpring = [&] {
+                window.clear(sf::Color::White);
+                spring.Draw(window);
+                sample.update(window);
+                return sample.copyToImage();
+            };
+            auto image = renderSpring();
+            check(image.getPixel(50,30) != sf::Color::White && image.getPixel(95,30) == sf::Color::White,
+                  "horizontal spring");
+            spring.SetA({60,90});
+            spring.SetB({60,10});
+            image = renderSpring();
+            check(image.getPixel(60,40) != sf::Color::White && image.getPixel(50,30) == sf::Color::White,
+                  "vertical spring");
+            spring.SetB(spring.GetA());
+            check(renderSpring().getPixel(60,40) == sf::Color::White, "coincident endpoints");
+        }
         sf::Image grid;
         grid.create(100, 100);
         for (unsigned y = 0; y < 100; ++y)
@@ -143,6 +165,51 @@ namespace
 
         auto texture = std::make_shared<sf::Texture>();
         check(texture->loadFromImage(grid), "upload texture");
+        {
+            sf::Texture replacement;
+            check(replacement.create(50, 200), "button texture");
+            ChargeButton button(nullptr);
+            button.SetPos({50, 60});
+            button.SetScale({0.5f, 0.25f});
+            button.SetTexture(*texture);
+            const auto checkBounds = [&] {
+                check(button.IsInClickBorder({50,60}) && button.IsInClickBorder({99,84}) &&
+                      !button.IsInClickBorder({49,60}) && !button.IsInClickBorder({100,84}) &&
+                      !button.IsInClickBorder({99,85}), "button position and size");
+            };
+            checkBounds();
+            button.SetTexture(replacement);
+            checkBounds();
+        }
+        {
+            Catapulta group;
+            auto* button = dynamic_cast<ChargeButton*>(Game::clickable_objects.back());
+            check(button != nullptr, "missing group button");
+            button->SetTexture(*texture);
+            button->SetScale({1,1});
+            group.SetPosition({400,300});
+            group.SetPosition({400,300});
+            check(button->IsInClickBorder({51,226}) && !button->IsInClickBorder({-349,-74}),
+                  "button hitbox follows group");
+            auto* point = dynamic_cast<BPoint*>(Game::clickable_objects.front());
+            check(point && point->GetPosition() == Point(480,262.5f), "point follows group");
+            Spring* spring = nullptr;
+            for (auto* drawable : Game::drawable_objects)
+                if (auto* item = dynamic_cast<Spring*>(drawable)) spring = item;
+            check(spring && spring->GetB() == point->GetPosition(), "initial spring endpoint");
+            const auto a = spring->GetA();
+            check(point->Click(point->GetPosition()), "drag spring endpoint");
+            point->Release({500,262.5f});
+            group.Tick(0.f);
+            check(spring->GetA() == a && spring->GetB() == Point(500,262.5f), "dragged endpoint");
+            group.StartCharging();
+            group.Tick(0.25f);
+            check(spring->GetA() != a && spring->GetB() == point->GetPosition(), "animated endpoint");
+            group.SetPosition({50,25});
+            check(point->GetPosition() == Point(150,-12.5f) && spring->GetB() == point->GetPosition(), "point moved back");
+            check(button->IsInClickBorder({-299,-49}) && !button->IsInClickBorder({51,226}),
+                  "button offset after moving back");
+        }
         sf::Texture frame;
         check(frame.create(128,128), "allocate frame");
         {
@@ -292,6 +359,42 @@ namespace
         check(result.detached.size() == 1 && body.pivot() == Point(62.5f,50), "retained centroid");
     }
 
+    void dragPoint()
+    {
+        BPoint point({100,40});
+        check(!point.Click({109,49}) && point.Click({104,40}), "circle hit test");
+        IClickableObject::DragTo({124,90});
+        check(point.GetPosition() == Point(120,40), "horizontal drag offset");
+        IClickableObject::DragTo({500,10});
+        check(point.GetPosition() == Point(150,40), "right limit");
+        check(point.Release({-200,90}), "release outside");
+        check(!IClickableObject::DragTo({120,40}) && point.GetPosition() == Point(50,40), "left limit");
+        point.Move({100,20});
+        check(point.Click({150,60}), "moved hitbox");
+        IClickableObject::DragTo({400,80});
+        IClickableObject::EndDrag();
+        check(point.GetPosition() == Point(250,60), "translated drag limits");
+    }
+
+    void groupPosition()
+    {
+        Catapulta group;
+        std::vector<std::pair<const Triangle*, Triangle::Vertices>> original;
+        for (auto* drawable : Game::drawable_objects)
+            if (auto* triangle = dynamic_cast<const Triangle*>(drawable))
+                original.emplace_back(triangle, triangle->vertices());
+        check(original.size() >= 4, "missing group triangles");
+
+        for (Point position : {Point{300,200}, Point{300,200}, Point{-25,80}})
+        {
+            group.SetPosition(position);
+            for (const auto& [triangle, vertices] : original)
+                for (std::size_t i = 0; i < vertices.size(); ++i)
+                    check(triangle->vertices()[i].position == vertices[i].position + position,
+                          "group translation");
+        }
+    }
+
     void settings()
     {
         const auto old = Game::config;
@@ -299,6 +402,11 @@ namespace
         std::ofstream(file) << "minTriangleArea = 50 # test\nhardness = 0.25\n";
         check(Game::LoadConfig(file) && Game::config.minTriangleArea == 50, "config load");
         check(Game::config.material.hardness == 0.25f, "material config");
+        check(Game::config.CatapultaChargeSpeed == 1.f, "default charge speed");
+        std::ofstream(file) << "minTriangleArea = 50\nCatapultaChargeSpeed = 0.5\n";
+        check(Game::LoadConfig(file) && Game::config.CatapultaChargeSpeed == 0.5f, "charge speed");
+        std::ofstream(file) << "minTriangleArea = 50\nCatapultaChargeSpeed = -1\n";
+        check(!Game::LoadConfig(file) && Game::config.CatapultaChargeSpeed == 0.5f, "invalid charge speed");
         std::ofstream(file) << "minTriangleArea = -1\n";
         check(!Game::LoadConfig(file) && Game::config.minTriangleArea == 50, "invalid config");
         bool rejected = false;
@@ -319,6 +427,8 @@ int main(int argc, char** argv)
         geometry();
         factory();
         transforms();
+        dragPoint();
+        groupPosition();
         settings();
         if (argc == 2 && std::string(argv[1]) == "--render") render();
         check(Game::drawable_objects.empty(), "dangling draw registration");

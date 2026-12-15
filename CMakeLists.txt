@@ -35,6 +35,8 @@ endfunction()
 
 add_library(game_core STATIC
     src/Game.h src/Game.cpp
+    src/Catapulta.h src/Catapulta.cpp
+    src/Spring.h src/Spring.cpp
     src/Config.h src/Config.cpp
     src/Triangle.h src/Triangle.cpp
     src/PhysObject.h src/PhysObject.cpp

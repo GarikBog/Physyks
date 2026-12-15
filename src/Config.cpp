@@ -1,6 +1,7 @@
 #include "Config.h"
 
 #include <cmath>
+#include <limits>
 #include <set>
 #include <fstream>
 #include <iostream>
@@ -41,6 +42,8 @@ namespace Game
                       seen.insert(key).second;
             auto& m=next.material;
             if (key=="minTriangleArea") next.minTriangleArea=x;
+            else if (key == "CatapultaChargeSpeed" && x <= std::numeric_limits<float>::max())
+                next.CatapultaChargeSpeed = static_cast<float>(x);
             else if (key=="hardness" && x<=1) m.hardness=float(x);
             else if (key=="strength" && x<=1) m.strength=float(x);
             else if (key=="retention" && x<=1) m.retention=float(x);

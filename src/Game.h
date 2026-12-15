@@ -1,8 +1,10 @@
-#pragma once
+#ifndef GAME
+#define GAME
 
 #include "ClickableObject.h"
 #include "Config.h"
 #include "DrawableObject.h"
+#include "ITickableObject.h"
 
 #include <memory>
 #include <vector>
@@ -21,7 +23,15 @@ namespace Game
     void UnregisterClickableObject(IClickableObject* obj);
     void UnregisterDrawableObject(IDrawableObject* obj);
 
+    void SpawnProjectile(sf::Vector2f position, sf::Vector2f velocity);
+
+    void RegisterTickableObject(ITickableObject* obj);
+    void UnregisterTickableObject(ITickableObject* obj);
+    void Tick(float TimeDelta);
+
     void Initialize();
     void Run();
     void End();
 }
+
+#endif // !GAME

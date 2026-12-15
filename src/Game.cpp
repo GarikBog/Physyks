@@ -1,6 +1,9 @@
 #include "Game.h"
 #include "PhysObjectsFactory.h"
 
+#include <SFML/System/Clock.hpp>
+#include <algorithm>
+
 namespace Game
 {
     std::unique_ptr<sf::RenderWindow> window;
@@ -11,6 +14,38 @@ namespace Game
     void RegisterDrawableObject(IDrawableObject* obj) { drawable_objects.push_back(obj); }
     void UnregisterClickableObject(IClickableObject* obj) { std::erase(clickable_objects, obj); }
     void UnregisterDrawableObject(IDrawableObject* obj) { std::erase(drawable_objects, obj); }
+
+    void SpawnProjectile(sf::Vector2f position, sf::Vector2f velocity)
+    {
+    }
+
+    static std::vector<ITickableObject*>& tickableObjects()
+    {
+        static std::vector<ITickableObject*> objects;
+        return objects;
+    }
+
+    void RegisterTickableObject(ITickableObject* obj)
+    {
+        tickableObjects().push_back(obj);
+    }
+
+    void UnregisterTickableObject(ITickableObject* obj)
+    {
+        // Keep indices stable if a callback destroys an object during the tick.
+        auto& objects = tickableObjects();
+        const auto it = std::find(objects.begin(), objects.end(), obj);
+        if (it != objects.end()) *it = nullptr;
+    }
+
+    void Tick(float TimeDelta)
+    {
+        auto& objects = tickableObjects();
+        const auto count = objects.size();
+        for (std::size_t i = 0; i < count; ++i)
+            if (auto* object = objects[i]) object->Tick(TimeDelta);
+        std::erase(objects, nullptr);
+    }
 
     void Initialize()
     {
@@ -58,11 +93,16 @@ namespace Game
 
         ball.setPosition({400.f, 300.f});   
 
+        sf::Clock tickClock;
         while (window && window->isOpen())
         {
             sf::Event event{};
             while (window->isOpen() && window->pollEvent(event)) handleEvent(event);
             if (!window->isOpen()) break;
+
+            const float TimeDelta = tickClock.restart().asSeconds();
+            Tick(TimeDelta);
+            if (!window || !window->isOpen()) break;
 
             window->clear(sf::Color(235, 240, 245));
             for (auto* object : drawable_objects) object->Draw(*window);

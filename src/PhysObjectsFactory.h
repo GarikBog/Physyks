@@ -1,5 +1,5 @@
-#ifndef PHYS_OBJECT_FACTORY
-#define PHYS_OBJECT_FACTORY
+#ifndef PHYS_OBJECTS_FACTORY
+#define PHYS_OBJECTS_FACTORY
 
 #include "PhysObject.h"
 
@@ -10,4 +10,4 @@ namespace PhysObjectsFactory
     [[nodiscard]] PhysObject GetRect(float width, float height, Material material);
 }
 
-#endif // !PHYS_OBJECT_FACTORY
+#endif // !PHYS_OBJECTS_FACTORY

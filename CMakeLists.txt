@@ -41,6 +41,7 @@ add_library(game_core STATIC
     src/PhysObjectsFactory.h src/PhysObjectsFactory.cpp
     src/ClickableObject.h src/ClickableObject.cpp
     src/DrawableObject.h src/DrawableObject.cpp
+    src/ITickableObject.h src/ITickableObject.cpp
 )
 configure_target(game_core)
 target_compile_features(game_core PUBLIC cxx_std_20)

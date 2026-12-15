@@ -1,4 +1,5 @@
-#pragma once
+#ifndef TRIANGLE
+#define TRIANGLE
 
 #include "DrawableObject.h"
 
@@ -44,3 +45,5 @@ private:
     // Edge i runs from vertex i to vertex (i + 1) % 3.
     std::array<bool, 3> cracks_{};
 };
+
+#endif // !TRIANGLE

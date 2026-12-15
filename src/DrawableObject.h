@@ -1,4 +1,5 @@
-#pragma once
+#ifndef DRAWABLE_OBJECT
+#define DRAWABLE_OBJECT
 
 #include <SFML/Graphics.hpp>
 
@@ -12,3 +13,5 @@ public:
 
     virtual void Draw(sf::RenderWindow&) {}
 };
+
+#endif // !DRAWABLE_OBJECT

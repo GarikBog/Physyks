@@ -231,6 +231,9 @@ std::vector<PhysObject::Stroke> PhysObject::clippedStroke(Point start, Point end
     return spans;
 }
 
+void PhysObject::Tick(float TimeDelta)
+{}
+
 // A local gesture starts inside one face. Outside entry uses the normal mesh cut.
 PhysObject::Plan PhysObject::planCut(Point from, Point to, bool local) const
 {

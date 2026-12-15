@@ -1,4 +1,5 @@
-#pragma once
+#ifndef CLICKABLE_OBJECT
+#define CLICKABLE_OBJECT
 
 #include <SFML/System/Vector2.hpp>
 
@@ -20,3 +21,5 @@ public:
     virtual void OnHover() = 0;
     virtual void OnUnhover() = 0;
 };
+
+#endif // !CLICKABLE_OBJECT

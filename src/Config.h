@@ -1,4 +1,5 @@
-#pragma once
+#ifndef CONFIG
+#define CONFIG
 
 #include <filesystem>
 #include <memory>
@@ -32,3 +33,5 @@ namespace Game
     bool LoadConfig(const std::filesystem::path& path);
     bool ReloadConfig();
 }
+
+#endif // !CONFIG

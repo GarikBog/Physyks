@@ -1,4 +1,5 @@
-#pragma once
+#ifndef PHYS_OBJECT
+#define PHYS_OBJECT
 
 #include "Config.h"
 #include "Triangle.h"
@@ -6,7 +7,7 @@
 #include <optional>
 #include <vector>
 
-class PhysObject
+class PhysObject : public ITickableObject
 {
 public:
     using Point = Triangle::Point;
@@ -43,6 +44,11 @@ public:
     // The largest component stays here. The caller owns the detached objects.
     [[nodiscard]] SplitResult split(Point from, Point to);
 
+
+
+
+	void Tick(float TimeDelta) override;
+
 private:
     struct Plan;
     Plan planCut(Point from, Point to, bool local) const;
@@ -69,3 +75,5 @@ struct PhysObject::SplitResult
     Status status = Status::NoChange;
     std::vector<std::unique_ptr<PhysObject>> detached;
 };
+
+#endif // !PHYS_OBJECT

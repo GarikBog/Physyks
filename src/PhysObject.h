@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Config.h"
 #include "Triangle.h"
 
 #include <optional>
@@ -13,17 +14,24 @@ public:
     struct SplitResult;
 
     // Connected mesh with matching shared edges, in the same coordinates as Draw.
-    explicit PhysObject(const std::vector<Triangle::Vertices>& mesh, Triangle::Texture texture = {});
+    explicit PhysObject(const std::vector<Triangle::Vertices>& mesh, Triangle::Texture texture = {},
+                        Material material = Game::config.material);
+    const Material& material() const { return material_; }
     std::size_t size() const { return triangles_.size(); }
     const Triangle& triangle(std::size_t index) const { return *triangles_.at(index); }
     const Neighbors& neighbors(std::size_t index) const { return graph_.at(index); }
 
-<<<<<<< Updated upstream
-    // Keep the largest component here. The caller owns all detached objects.
-    [[nodiscard]] SplitResult split(Point from, Point to);
+    // The pivot starts at the area centroid. All positions are in world coordinates.
+    Point pivot() const { return pivot_; }
+    void setPivot(Point point);        // Change the rotation center without moving the mesh.
+    void setPosition(Point position);  // Translate the mesh so its pivot reaches position.
+    void move(Point delta) { setPosition(pivot_ + delta); }
 
-private:
-=======
+    // Degrees, clockwise with SFML's downward Y axis.
+    double rotation() const { return rotation_; }
+    void setRotation(double degrees);
+    void rotate(double degrees) { setRotation(rotation_ + degrees); }
+
     std::optional<std::size_t> hitTest(Point p) const;
     struct Stroke { Point from, to; };
     // Ordered pieces of the finite stroke inside this mesh.
@@ -40,8 +48,17 @@ private:
     Plan planCut(Point from, Point to, bool local) const;
     SplitResult apply(Plan plan);
     double tolerance() const;
->>>>>>> Stashed changes
     PhysObject() = default;
+
+    Point centroid() const;
+    void cacheLocalPositions();
+    void updateWorldPositions();
+
+    Point pivot_{};
+    bool customPivot_ = false;
+    double rotation_ = 0;
+    std::vector<std::array<sf::Vector2<double>, 3>> localPositions_;
+    Material material_;
     std::vector<std::unique_ptr<Triangle>> triangles_;
     std::vector<Neighbors> graph_;
 };

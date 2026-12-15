@@ -1,5 +1,6 @@
 #include "Game.h"
 #include "PhysObject.h"
+#include "PhysObjectsFactory.h"
 
 #include <algorithm>
 #include <cmath>
@@ -142,6 +143,29 @@ namespace
 
         auto texture = std::make_shared<sf::Texture>();
         check(texture->loadFromImage(grid), "upload texture");
+        sf::Texture frame;
+        check(frame.create(128,128), "allocate frame");
+        {
+            Material material;
+            material.texture = texture;
+            auto rect = PhysObjectsFactory::GetRect(40, 80, material);
+            rect.setPosition({20,40});
+            auto cut = rect.split({20,-5}, {20,85});
+            check(cut.detached.size() == 1 && cut.detached[0]->material().texture == texture,
+                  "fragment material texture");
+            window.clear(sf::Color::White);
+            for (auto* drawable : Game::drawable_objects) drawable->Draw(window);
+            frame.update(window);
+            const auto image = frame.copyToImage();
+            // Sample inside texels, away from nearest-neighbor rounding boundaries.
+            check(image.getPixel(6,4) == grid.getPixel(16,5) &&
+                  image.getPixel(34,4) == grid.getPixel(86,5), "material texture across cut");
+
+            auto ball = PhysObjectsFactory::GetBall(20, material);
+            check(ball.triangle(0).texture() == texture &&
+                  ball.triangle(0).vertices()[0].texCoords == Point(50,50) &&
+                  ball.triangle(0).vertices()[1].texCoords == Point(100,50), "ball texture mapping");
+        }
         auto vertices = first;
         for (auto& v : vertices) v.texCoords = v.position;
         PhysObject body({vertices}, texture);
@@ -150,8 +174,6 @@ namespace
 
         window.clear(sf::Color::White);
         for (auto* drawable : Game::drawable_objects) drawable->Draw(window);
-        sf::Texture frame;
-        check(frame.create(128,128), "allocate frame");
         frame.update(window);
         const auto pixels = frame.copyToImage();
         bool foundCrack = false;
@@ -167,15 +189,116 @@ namespace
         for (unsigned y = 2; y < 95; ++y)
             for (unsigned x = 2; x + y < 98; ++x)
                 check(separated.getPixel(x, y) == grid.getPixel(x, y), "stale crack, UV or coverage");
+
+        for (auto* part : {&body, result.detached[0].get()})
+        {
+            part->setPivot({0,0});
+            part->rotate(90);
+            part->setPosition({110,10});
+        }
+        window.clear(sf::Color::White);
+        for (auto* drawable : Game::drawable_objects) drawable->Draw(window);
+        frame.update(window);
+        const auto rotated = frame.copyToImage();
+        check(rotated.getPixel(99,20) == grid.getPixel(10,10) &&
+              rotated.getPixel(59,20) == grid.getPixel(10,50), "transformed texture");
         window.close();
+    }
+
+    void factory()
+    {
+        Material material;
+        material.strength = 0.8f;
+        auto rect = PhysObjectsFactory::GetRect(80.f, 30.f, material);
+        auto ball = PhysObjectsFactory::GetBall(20.f, material);
+        material.strength = 0.1f;
+
+        check(rect.size() == 2 && rect.triangle(0).area() + rect.triangle(1).area() == 2400,
+              "rectangle area");
+        for (std::size_t i = 0; i < rect.size(); ++i)
+            for (const auto& v : rect.triangle(i).vertices())
+            {
+                check(std::abs(v.position.x) == 40 && std::abs(v.position.y) == 15, "rectangle bounds");
+                check(v.texCoords == v.position + Point(40,15), "rectangle UV");
+            }
+        auto cut = rect.split({0,-20}, {0,20});
+        check(cut.detached.size() == 1, "rectangle split");
+        check(rect.material().strength == 0.8f && cut.detached[0]->material().strength == 0.8f,
+              "material after split");
+
+        check(ball.material().strength == 0.8f, "ball material");
+        check(ball.hitTest({0,0}) && !ball.hitTest({21,0}), "ball bounds");
+        for (std::size_t i = 0; i < ball.size(); ++i)
+        {
+            const auto& links = ball.neighbors(i);
+            check(std::count(links.begin(), links.end(), std::nullopt) == 1, "open ball mesh");
+            for (const auto& v : ball.triangle(i).vertices())
+            {
+                const auto p = v.position;
+                check(p == Point{} || std::abs(std::hypot(p.x,p.y) - 20.f) < 0.0001f, "ball radius");
+                check(v.texCoords == p + Point(20,20), "ball UV");
+            }
+        }
+        check(ball.split({-25,0}, {25,0}).detached.size() == 1, "ball diameter split");
+
+        bool rejected = false;
+        try { (void)PhysObjectsFactory::GetBall(0, material); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        check(rejected, "zero radius");
+        rejected = false;
+        try { (void)PhysObjectsFactory::GetRect(10, -5, material); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        check(rejected, "negative height");
+    }
+
+    void transforms()
+    {
+        auto rect = PhysObjectsFactory::GetRect(80, 30, {});
+        check(rect.pivot() == Point(0,0), "initial pivot");
+        rect.setPosition({100,100});
+        rect.move({10,20});
+        check(rect.pivot() == Point(110,120) && rect.hitTest({145,120}) && !rect.hitTest({0,0}),
+              "translated mesh");
+        rect.rotate(90);
+        check(rect.hitTest({110,155}) && !rect.hitTest({145,120}), "rotated hit test");
+        const auto corner = rect.triangle(0).vertices()[0];
+        check(corner.position == Point(125,80) && corner.texCoords == Point(0,0), "rotated corner UV");
+        rect.setPivot(corner.position);
+        check(rect.triangle(0).vertices()[2].position == Point(95,160), "pivot changed geometry");
+        rect.setRotation(180);
+        check(rect.triangle(0).vertices()[0].position == corner.position &&
+              rect.triangle(0).vertices()[2].position == Point(45,50), "rotation around corner");
+        check(!rect.clippedStroke({65,40}, {65,90}).empty(), "transformed stroke");
+        auto cut = rect.split({65,40}, {65,90});
+        check(cut.detached.size() == 1 && rect.pivot() == corner.position, "custom pivot after split");
+        auto& piece = *cut.detached[0];
+        check(piece.pivot() == Point(55,65) && piece.rotation() == 180, "fragment transform");
+        piece.move({200,0});
+        piece.rotate(-90);
+        check(piece.hitTest({255,65}) && !piece.hitTest({55,65}) && rect.hitTest({90,65}),
+              "independent fragment");
+
+        auto ball = PhysObjectsFactory::GetBall(20, {});
+        ball.setPosition({320,240});
+        const Point start = ball.triangle(0).vertices()[1].position;
+        for (int i = 0; i < 3600; ++i) ball.rotate(0.1);
+        check(ball.triangle(0).vertices()[1].position == start, "rotation drift");
+        ball.setRotation(37);
+        check(ball.split({280,240}, {360,240}).detached.size() == 1, "rotated ball split");
+
+        PhysObject body({first, second});
+        check(body.pivot() == Point(50,50), "world-space mesh centroid");
+        auto result = body.split({25,-10}, {25,110});
+        check(result.detached.size() == 1 && body.pivot() == Point(62.5f,50), "retained centroid");
     }
 
     void settings()
     {
         const auto old = Game::config;
         const auto file = "test-geometry.ini";
-        std::ofstream(file) << "minTriangleArea = 50 # test\n";
+        std::ofstream(file) << "minTriangleArea = 50 # test\nhardness = 0.25\n";
         check(Game::LoadConfig(file) && Game::config.minTriangleArea == 50, "config load");
+        check(Game::config.material.hardness == 0.25f, "material config");
         std::ofstream(file) << "minTriangleArea = -1\n";
         check(!Game::LoadConfig(file) && Game::config.minTriangleArea == 50, "invalid config");
         bool rejected = false;
@@ -194,6 +317,8 @@ int main(int argc, char** argv)
     try
     {
         geometry();
+        factory();
+        transforms();
         settings();
         if (argc == 2 && std::string(argv[1]) == "--render") render();
         check(Game::drawable_objects.empty(), "dangling draw registration");

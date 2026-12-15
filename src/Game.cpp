@@ -1,4 +1,5 @@
 #include "Game.h"
+#include "PhysObjectsFactory.h"
 
 namespace Game
 {
@@ -44,6 +45,19 @@ namespace Game
 
     void Run()
     {
+
+        Material stone;
+        stone.hardness = 0.8f;
+        stone.strength = 0.9f;
+		auto texture = std::make_shared<sf::Texture>();
+        if (texture->loadFromFile("../assets/stone.jpg"))
+            stone.texture = texture;
+
+        auto ball = PhysObjectsFactory::GetBall(50.f, stone);
+        //auto rect = PhysObjectsFactory::GetRect(200.f, 100.f, stone);
+
+        ball.setPosition({400.f, 300.f});   
+
         while (window && window->isOpen())
         {
             sf::Event event{};

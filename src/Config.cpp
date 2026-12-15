@@ -1,6 +1,7 @@
 #include "Config.h"
 
 #include <cmath>
+#include <set>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -20,7 +21,7 @@ namespace Game
         }
 
         Config next;
-        bool foundArea = false;
+        std::set<std::string> seen;
         std::string line;
         int lineNumber = 0;
         while (std::getline(input, line))
@@ -35,17 +36,27 @@ namespace Game
                 continue;
             std::getline(row, key, '=');
             key.erase(key.find_last_not_of(" \t") + 1);
-            if (key != "minTriangleArea" || foundArea ||
-                !(row >> next.minTriangleArea) || (row >> extra) ||
-                !std::isfinite(next.minTriangleArea) || next.minTriangleArea < 0)
+            double x=0;
+            bool ok = (row >> x) && !(row >> extra) && std::isfinite(x) && x>=0 &&
+                      seen.insert(key).second;
+            auto& m=next.material;
+            if (key=="minTriangleArea") next.minTriangleArea=x;
+            else if (key=="hardness" && x<=1) m.hardness=float(x);
+            else if (key=="strength" && x<=1) m.strength=float(x);
+            else if (key=="retention" && x<=1) m.retention=float(x);
+            else if (key=="alpha" && x<=180) m.alpha=float(x);
+            else if (key=="branchLoss" && x<=1e6) m.branchLoss=float(x);
+            else if (key=="seed" && x<=4294967295.0 && x==std::floor(x)) next.seed=unsigned(x);
+            else ok=false;
+            if (!ok)
             {
                 std::cerr << path << ':' << lineNumber << " invalid setting: " << line << '\n';
                 return false;
             }
-            foundArea = true;
+
         }
 
-        if (input.bad() || !foundArea)
+        if (input.bad() || !seen.contains("minTriangleArea"))
         {
             std::cerr << "Cannot read minTriangleArea in " << path << '\n';
             return false;

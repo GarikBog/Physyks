@@ -4,8 +4,10 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 
 namespace
 {
@@ -15,6 +17,31 @@ namespace
     using Edge = std::array<float, 4>;
     using Status = PhysObject::SplitResult::Status;
     constexpr Index noIndex = std::numeric_limits<Index>::max();
+
+    using Vector = sf::Vector2<double>;
+
+    void checkPoint(Point p)
+    {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y))
+            throw std::invalid_argument("Position must be finite");
+    }
+
+    struct Rotation
+    {
+        explicit Rotation(double degrees)
+        {
+            const double radians = degrees * std::numbers::pi / 180.0;
+            c = std::cos(radians);
+            s = std::sin(radians);
+        }
+
+        Vector operator()(Vector v) const
+        {
+            return {c * v.x - s * v.y, s * v.x + c * v.y};
+        }
+
+        double c, s;
+    };
 
     Edge edgeKey(Point a, Point b)
     {
@@ -89,21 +116,81 @@ struct PhysObject::Plan
     Graph links;
 };
 
-PhysObject::PhysObject(const std::vector<Triangle::Vertices>& mesh, Triangle::Texture texture)
+PhysObject::PhysObject(const std::vector<Triangle::Vertices>& mesh, Triangle::Texture texture,
+                       Material material)
+    : material_(std::move(material))
 {
+    if (texture) material_.texture = std::move(texture);
     std::vector<Face> faces;
     for (const auto& vertices : mesh)
     {
-        triangles_.push_back(std::make_unique<Triangle>(vertices, texture));
+        triangles_.push_back(std::make_unique<Triangle>(vertices, material_.texture));
         faces.push_back({vertices});
     }
     graph_ = adjacency(faces);
     if (components(graph_).size() != 1)
         throw std::invalid_argument("Initial mesh must be connected by shared edges");
+    pivot_ = centroid();
+    cacheLocalPositions();
 }
 
-<<<<<<< Updated upstream
-=======
+PhysObject::Point PhysObject::centroid() const
+{
+    Vector weightedSum{};
+    double totalArea = 0;
+    for (const auto& t : triangles_)
+    {
+        const double area = t->area();
+        const auto& v = t->vertices();
+        weightedSum += (Vector(v[0].position) + Vector(v[1].position) + Vector(v[2].position)) * area;
+        totalArea += area;
+    }
+    return Point(weightedSum / (3.0 * totalArea));
+}
+
+// Only a new mesh or a new pivot changes the local coordinates.
+void PhysObject::cacheLocalPositions()
+{
+    const Rotation inverse(-rotation_);
+    localPositions_.resize(size());
+    for (Index i = 0; i < size(); ++i)
+        for (Index j = 0; j < 3; ++j)
+            localPositions_[i][j] = inverse(Vector(triangle(i).vertices()[j].position) - Vector(pivot_));
+}
+
+// Recompute from the local mesh to avoid accumulating rounding errors each frame.
+void PhysObject::updateWorldPositions()
+{
+    const Rotation rotatePoint(rotation_);
+    for (Index i = 0; i < size(); ++i)
+        for (Index j = 0; j < 3; ++j)
+            triangles_[i]->vertices_[j].position = Point(Vector(pivot_) + rotatePoint(localPositions_[i][j]));
+}
+
+void PhysObject::setPivot(Point point)
+{
+    checkPoint(point);
+    pivot_ = point;
+    customPivot_ = true;
+    cacheLocalPositions();
+}
+
+void PhysObject::setPosition(Point position)
+{
+    checkPoint(position);
+    pivot_ = position;
+    updateWorldPositions();
+}
+
+void PhysObject::setRotation(double degrees)
+{
+    if (!std::isfinite(degrees))
+        throw std::invalid_argument("Rotation must be finite");
+    rotation_ = std::fmod(degrees, 360.0);
+    if (rotation_ < 0) rotation_ += 360.0;
+    updateWorldPositions();
+}
+
 std::optional<std::size_t> PhysObject::hitTest(Point p) const
 {
     if (!std::isfinite(p.x) || !std::isfinite(p.y)) return {};
@@ -213,25 +300,15 @@ PhysObject::SplitResult PhysObject::fracture(Point start, Point end)
     return apply(planCut(start, end, true));
 }
 
->>>>>>> Stashed changes
 PhysObject::SplitResult PhysObject::split(Point from, Point to)
 {
     return apply(planCut(from, to, false));
 }
 
-<<<<<<< Updated upstream
-    float scale = 1.f;
-    for (const auto& triangle : triangles_)
-        for (const auto& v : triangle->vertices())
-            scale = std::max({scale, std::abs(v.position.x), std::abs(v.position.y)});
-    const double eps = 2.0 * std::numeric_limits<float>::epsilon() * scale;
-    if (distance(from, to) <= eps) return {};
-=======
 PhysObject::SplitResult PhysObject::apply(Plan plan)
 {
     SplitResult result{plan.status, {}};
     if (plan.status != Status::Cut) return result;
->>>>>>> Stashed changes
 
     const auto& faces = plan.faces;
     Graph intact = plan.links;
@@ -255,13 +332,16 @@ PhysObject::SplitResult PhysObject::apply(Plan plan)
     {
         if (g != 0) result.detached.push_back(std::unique_ptr<PhysObject>(new PhysObject()));
         auto& body = g == 0 ? retained : *result.detached.back();
+        body.material_ = material_;
+        body.rotation_ = rotation_;
+        body.localPositions_.reserve(groups[g].size());
         body.graph_.resize(groups[g].size());
         for (Index i : groups[g])
         {
             owner[i] = g;
             local[i] = body.triangles_.size();
             body.triangles_.push_back(faces[i].original == noIndex
-                ? std::make_unique<Triangle>(faces[i].vertices, triangle(0).texture()) : nullptr);
+                ? std::make_unique<Triangle>(faces[i].vertices, material_.texture) : nullptr);
         }
     }
 
@@ -277,6 +357,15 @@ PhysObject::SplitResult PhysObject::apply(Plan plan)
             const auto opposite = plan.links[i][e];
             t->cracks_[e] = !intact[i][e] && opposite && owner[*opposite] == owner[i];
         }
+    }
+    // An explicit pivot stays with the original body. New pieces rotate independently.
+    retained.customPivot_ = customPivot_;
+    retained.pivot_ = customPivot_ || result.detached.empty() ? pivot_ : retained.centroid();
+    retained.cacheLocalPositions();
+    for (auto& piece : result.detached)
+    {
+        piece->pivot_ = piece->centroid();
+        piece->cacheLocalPositions();
     }
     *this = std::move(retained);
     return result;

@@ -18,6 +18,9 @@ namespace Game
 
     void SpawnProjectile(sf::Vector2f position, sf::Vector2f velocity)
     {
+        auto ball = new PhysObject(PhysObjectsFactory::GetBall(10.f, Material{}));
+        ball->setPosition(position);
+        //ball->setVelocity(velocity);
     }
 
     static std::vector<ITickableObject*>& tickableObjects()

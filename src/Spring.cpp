@@ -30,6 +30,18 @@ void Spring::SetB(sf::Vector2f b)
     UpdateSprite();
 }
 
+float Spring::CalcCurrentLength() const
+{
+	return std::hypot(pointB.x - pointA.x, pointB.y - pointA.y);
+}
+
+float Spring::CalcCurrentForce() const
+{
+     return SpringStiffness * (SpringBaseLength - CalcCurrentLength()); 
+}
+
+
+
 void Spring::UpdateSprite()
 {
     const auto delta = pointB - pointA;

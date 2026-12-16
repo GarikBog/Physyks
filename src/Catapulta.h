@@ -60,6 +60,7 @@ private:
 	float grabOffset = 0.f;
 };
 
+
 class Catapulta : public ITickableObject
 {
 public:
@@ -69,11 +70,16 @@ public:
 	// World position of the base pivot.
 	void SetPosition(sf::Vector2f position);
 
+	float GetChargeFraction() const;
 	void StartCharging();
 	void StartReturn();
 
 	void Tick(float TimeDelta) override;
 
+
+	// physics
+	sf::Vector2f GetBallDirection() const;
+	sf::Vector2f GetReleasePoint() const;
 private:
 
 	enum class State {
@@ -97,7 +103,13 @@ private:
 
 
 	//physics
+	float minAngle = 0, maxAngle = 45, currentAngle = 45;
+
+
 	float attackPartReturningSpeed = 10;
+
+	inline static const float radius = 500.f;
+
 };
 
 #endif // !CATAPULTA

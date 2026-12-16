@@ -186,6 +186,35 @@ namespace
             auto* button = dynamic_cast<ChargeButton*>(Game::clickable_objects.back());
             check(button != nullptr, "missing group button");
             button->SetTexture(*texture);
+            button->SetScale({0.4f, 0.4f});
+            button->SetPos({20, 88});
+            sf::Texture sample;
+            check(sample.create(128, 128), "charge meter frame");
+            const auto meter = [&] {
+                window.clear(sf::Color::White);
+                button->Draw(window);
+                sample.update(window);
+                return sample.copyToImage();
+            };
+            const auto empty = meter();
+            check(empty.getPixel(19, 20) == sf::Color::White && empty.getPixel(20, 20) != sf::Color::White &&
+                  empty.getPixel(59, 20) != sf::Color::White && empty.getPixel(60, 20) == sf::Color::White &&
+                  empty.getPixel(40, 79) != sf::Color::White && empty.getPixel(40, 80) == sf::Color::White,
+                  "meter size and gap");
+            check(!button->IsInClickBorder({40, 20}), "meter outside button hitbox");
+            group.StartCharging();
+            group.Tick(22.5f / Game::config.CatapultaChargeSpeed);
+            const auto half = meter();
+            check(half.getPixel(40, 20) == empty.getPixel(40, 20) &&
+                  half.getPixel(40, 60) != empty.getPixel(40, 60), "meter fills from bottom");
+            group.Tick(22.5f / Game::config.CatapultaChargeSpeed);
+            check(meter().getPixel(40, 20) != empty.getPixel(40, 20), "full charge meter");
+        }
+        {
+            Catapulta group;
+            auto* button = dynamic_cast<ChargeButton*>(Game::clickable_objects.back());
+            check(button != nullptr, "missing group button");
+            button->SetTexture(*texture);
             button->SetScale({1,1});
             group.SetPosition({400,300});
             group.SetPosition({400,300});
@@ -197,6 +226,18 @@ namespace
             for (auto* drawable : Game::drawable_objects)
                 if (auto* item = dynamic_cast<Spring*>(drawable)) spring = item;
             check(spring && spring->GetB() == point->GetPosition(), "initial spring endpoint");
+            std::vector<const Triangle*> faces;
+            for (auto* drawable : Game::drawable_objects)
+                if (auto* face = dynamic_cast<const Triangle*>(drawable)) faces.push_back(face);
+            check(faces.size() >= 2, "handle faces");
+            const auto checkHandleCenter = [&] {
+                Point sum{};
+                for (auto i = faces.size() - 2; i < faces.size(); ++i)
+                    for (const auto& v : faces[i]->vertices()) sum += v.position;
+                const auto error = spring->GetA() - sum / 6.f;
+                check(std::hypot(error.x, error.y) < 0.001f, "spring at handle center");
+            };
+            checkHandleCenter();
             const auto a = spring->GetA();
             check(point->Click(point->GetPosition()), "drag spring endpoint");
             point->Release({500,262.5f});
@@ -205,7 +246,9 @@ namespace
             group.StartCharging();
             group.Tick(0.25f);
             check(spring->GetA() != a && spring->GetB() == point->GetPosition(), "animated endpoint");
+            checkHandleCenter();
             group.SetPosition({50,25});
+            checkHandleCenter();
             check(point->GetPosition() == Point(150,-12.5f) && spring->GetB() == point->GetPosition(), "point moved back");
             check(button->IsInClickBorder({-299,-49}) && !button->IsInClickBorder({51,226}),
                   "button offset after moving back");
@@ -270,6 +313,54 @@ namespace
         check(rotated.getPixel(99,20) == grid.getPixel(10,10) &&
               rotated.getPixel(59,20) == grid.getPixel(10,50), "transformed texture");
         window.close();
+    }
+
+    void bucketMesh()
+    {
+        Material material;
+        material.strength = 0.75f;
+        auto body = PhysObjectsFactory::GetCatapultaAttackPart(material);
+        check(body.pivot() == Point{} && body.material().strength == 0.75f, "bucket properties");
+        auto smaller = PhysObjectsFactory::GetCatapultaAttackPart(material, 210.f);
+        check(smaller.size() == body.size(), "scaled bucket topology");
+        float left = smaller.triangle(0).vertices()[0].position.x;
+        float right = left;
+        for (std::size_t i = 0; i < smaller.size(); ++i)
+            for (const auto& vertex : smaller.triangle(i).vertices())
+            {
+                left = std::min(left, vertex.position.x);
+                right = std::max(right, vertex.position.x);
+            }
+        check(std::abs(right - left - 210.f) < 0.0001f, "total length includes bowl");
+        for (std::size_t i = 0; i < body.size(); ++i)
+            for (std::size_t j = 0; j < 3; ++j)
+            {
+                const auto expected = body.triangle(i).vertices()[j].position * 0.5f;
+                const auto delta = smaller.triangle(i).vertices()[j].position - expected;
+                check(std::hypot(delta.x, delta.y) < 0.0001f, "proportional bucket scaling");
+            }
+        bool rejected = false;
+        try { (void)PhysObjectsFactory::GetCatapultaAttackPart(material, 0.f); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        check(rejected, "zero total length");
+
+        Point origin = body.triangle(0).vertices()[0].position;
+        double area = 0;
+        for (std::size_t i = 0; i < body.size(); ++i)
+        {
+            area += body.triangle(i).area();
+            for (const auto& v : body.triangle(i).vertices())
+            {
+                origin.x = std::min(origin.x, v.position.x);
+                origin.y = std::min(origin.y, v.position.y);
+            }
+        }
+        check(std::abs(area - 16200) < 0.01, "bucket area");
+        check(body.hitTest(origin + Point(15,35)) && body.hitTest(origin + Point(125,45)) &&
+              body.hitTest(origin + Point(70,75)) && body.hitTest(origin + Point(400,15)), "bucket shape");
+        check(!body.hitTest(origin + Point(70,30)) && !body.hitTest(origin + Point(200,45)), "bucket gaps");
+        auto cut = body.split(origin + Point(220,-10), origin + Point(220,40));
+        check(cut.detached.size() == 1, "connected handle");
     }
 
     void factory()
@@ -390,8 +481,10 @@ namespace
             group.SetPosition(position);
             for (const auto& [triangle, vertices] : original)
                 for (std::size_t i = 0; i < vertices.size(); ++i)
-                    check(triangle->vertices()[i].position == vertices[i].position + position,
-                          "group translation");
+                {
+                    const auto error = triangle->vertices()[i].position - (vertices[i].position + position);
+                    check(std::hypot(error.x, error.y) < 0.0001f, "group translation");
+                }
         }
     }
 
@@ -426,6 +519,7 @@ int main(int argc, char** argv)
     {
         geometry();
         factory();
+        bucketMesh();
         transforms();
         dragPoint();
         groupPosition();

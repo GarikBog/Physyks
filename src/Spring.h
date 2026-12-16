@@ -13,6 +13,13 @@ public:
     sf::Vector2f GetB() const { return pointB; }
     void Draw(sf::RenderWindow& window) override;
 
+
+
+	//physics
+
+	float CalcCurrentLength() const;
+    float CalcCurrentForce() const;
+
 private:
     void UpdateSprite();
 
@@ -20,6 +27,13 @@ private:
     sf::Vector2f pointA, pointB;
     sf::Texture texture;
     sf::Sprite sprite;
+
+
+
+    //physics
+
+	inline static const float SpringBaseLength = 50.f;
+	inline static const float SpringStiffness = 5.f;
 };
 
 #endif // !SPRING

@@ -231,8 +231,12 @@ std::vector<PhysObject::Stroke> PhysObject::clippedStroke(Point start, Point end
     return spans;
 }
 
-void PhysObject::Tick(float TimeDelta)
-{}
+void PhysObject::Tick(float)
+{
+    if (!body) return;
+    setPosition(Physics::screen(body->position));
+    setRotation(-body->angle * 180 / std::numbers::pi);
+}
 
 // A local gesture starts inside one face. Outside entry uses the normal mesh cut.
 PhysObject::Plan PhysObject::planCut(Point from, Point to, bool local) const
@@ -370,6 +374,7 @@ PhysObject::SplitResult PhysObject::apply(Plan plan)
         piece->pivot_ = piece->centroid();
         piece->cacheLocalPositions();
     }
+    retained.body = body;
     *this = std::move(retained);
     return result;
 }

@@ -35,6 +35,7 @@ endfunction()
 
 add_library(game_core STATIC
     src/Game.h src/Game.cpp
+    src/Physics.h src/Physics.cpp
     src/Config.h src/Config.cpp
     src/Triangle.h src/Triangle.cpp
     src/PhysObject.h src/PhysObject.cpp

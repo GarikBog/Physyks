@@ -19,13 +19,67 @@ void FractureSolver::begin(const PhysObject& body, Impact impact, FractureMateri
     const float d=norm(impact.direction);
     if (!std::isfinite(d) || d==0 || !std::isfinite(impact.energy) || impact.energy<threshold()) return;
     Point start=impact.origin;
-    if (!body.hitTest(start))
+    const auto face = body.hitTest(start);
+    bool interior = face.has_value();
+    if (!face)
     {
         const auto spans=body.clippedStroke(start,start+impact.direction);
         if (spans.empty()) return;
         start=spans.front().from; // travel in air is free
     }
-    pending.push_back({start,std::atan2(impact.direction.y,impact.direction.x),impact.energy});
+    else
+    {
+        for (std::size_t edge=0; edge<3; ++edge)
+            if (!body.neighbors(*face)[edge] && body.triangle(*face).onEdge(edge,start,0.00025))
+                interior=false;
+    }
+    const float heading = std::atan2(impact.direction.y,impact.direction.x);
+    // A surface hit can radiate in several directions. An edge entry follows the drag.
+    const float radial = mat.hardness * (1.f - mat.strength);
+    int rays = 1;
+    if (interior && mat.alpha > 0 && radial > 0.1f && impact.energy >= 120.f)
+    {
+        rays = 2 + int(std::round(6.f * radial));
+        while (rays > 1 && impact.energy < rays * 1.8f * threshold()) --rays;
+    }
+    const float primary = rays == 1 ? impact.energy :
+        impact.energy * (0.25f + 0.75f / rays);
+    enqueue(start, heading, heading, primary, 0);
+    for (int i=1; i<rays; ++i)
+    {
+        const float offset = std::uniform_real_distribution<float>(-0.2f,0.2f)(rng);
+        const float angle = heading + (i + offset) * 2.f * std::numbers::pi_v<float> / rays;
+        enqueue(start, angle, angle, (impact.energy - primary) / (rays-1), 0);
+    }
+}
+
+void FractureSolver::beginContact(const PhysObject& body, std::span<const Sample> samples, float energy, unsigned seed)
+{
+    pending.clear();
+    cuts=0;
+    mat=body.material();
+    rng.seed(seed);
+    if (samples.empty() || !std::isfinite(energy) || energy<threshold()) return;
+
+    // Weak impacts only open the central crack. Never multiply energy by sample count.
+    float total=0;
+    float smallest=samples.front().weight;
+    for (const auto& sample : samples)
+    {
+        if (!(sample.weight>0) || !std::isfinite(sample.weight)) return;
+        total+=sample.weight;
+        smallest=std::min(smallest,sample.weight);
+    }
+    const bool centralOnly=energy*smallest/total<threshold();
+    std::uniform_real_distribution<float> jitter(-1.f,1.f);
+    for (const auto& sample : samples)
+    {
+        const float share=centralOnly ? energy : energy*sample.weight/total;
+        const float angle=std::atan2(sample.direction.y,sample.direction.x)
+            + jitter(rng)*mat.alpha*0.0018f;
+        enqueue(sample.position, angle, angle, share, 0);
+        if (centralOnly) break;
+    }
 }
 
 float FractureSolver::remaining() const
@@ -61,46 +115,69 @@ FractureSolver::Segment FractureSolver::trace(const PhysObject& body,Point start
 
 FractureSolver::Segment FractureSolver::nextSegment(const PhysObject& body) const
 {
-    const auto& tip=pending.back();
-    const float length=tip.energy*(1-mat.retention)/(0.12f+0.4f*mat.strength);
-    const Point delta=Point(std::cos(tip.angle),std::sin(tip.angle))*length;
+    const auto& tip=pending.front();
+    const Point delta=Point(std::cos(tip.angle),std::sin(tip.angle))*tip.length;
     return trace(body,tip.start,tip.start+delta);
 }
 
 std::optional<PhysObject::Stroke> FractureSolver::preview(const PhysObject& body) const
 {
     if (!active()) return {};
-    return PhysObject::Stroke{pending.back().start,nextSegment(body).end};
+    return PhysObject::Stroke{pending.front().start,nextSegment(body).end};
+}
+
+void FractureSolver::enqueue(Point start, float angle, float axis, float energy, unsigned age)
+{
+    // Sample once so repeated preview calls cannot change the next cut.
+    const float affordable = energy / costPerPixel();
+    const float stride = (17.f + 9.f * mat.hardness) * (1.2f - 0.45f * mat.strength);
+    const float length = mat.alpha == 0 ? affordable :
+        std::min(affordable, stride * std::uniform_real_distribution<float>(0.72f, 1.28f)(rng));
+    pending.push_back({start, angle, axis, energy, length, age});
 }
 
 void FractureSolver::branch(Point end,const Tip& tip)
 {
-    const float pool=tip.energy*mat.retention-mat.branchLoss;
-    if (pool<threshold()) return;
-    const int limit=1+int(std::round(3*(1-mat.hardness)));
-    int count=std::uniform_int_distribution<int>(std::max(1,limit-1),limit)(rng);
-    if (mat.alpha==0) count=1;
-    while (count>1 && count*threshold()>pool) --count;
-    std::uniform_real_distribution<float> random(0.f,1.f);
-    std::vector<float> weights(count);
-    float sum=0;
-    for (auto& w:weights) { w=0.3f+random(rng); sum+=w; }
-    const float spread=mat.alpha*std::numbers::pi_v<float>/180.f;
-    for (int i=0;i<count;++i)
+    // Procedural energy units. Retention is measured over 64 world pixels.
+    const float distance = norm(end - tip.start);
+    float pool = (tip.energy - distance * costPerPixel()) * std::pow(mat.retention, distance / 64.f);
+    const float minimum = std::max(threshold(), 6.f * costPerPixel());
+    if (pool < minimum || mat.alpha == 0) return;
+
+    std::uniform_real_distribution<float> unit(0.f, 1.f);
+    const float spread = mat.alpha * std::numbers::pi_v<float> / 180.f;
+    const float bend = spread * (0.08f + 0.24f * (1.f - mat.hardness));
+    // Pull back towards this branch's axis to prevent random turns from spiralling.
+    const float heading = std::lerp(tip.angle, tip.axis, 0.48f) + (2.f * unit(rng) - 1.f) * bend;
+    const float chance = 0.18f + 0.22f * (1.f - mat.strength);
+    const bool fork = ((cuts == 1 && unit(rng) < 0.35f) || (tip.age >= 2 && unit(rng) < chance))
+        && pool - mat.branchLoss >= 4.f * minimum;
+    if (!fork)
     {
-        const float angle=tip.angle+spread*(2*(i+0.1f+0.8f*random(rng))/count-1);
-        const float energy=threshold()+(pool-count*threshold())*weights[i]/sum;
-        pending.push_back({end,angle,energy});
+        enqueue(end, heading, tip.axis, pool, tip.age + 1);
+        return;
     }
+
+    pool -= mat.branchLoss;
+    const float side = pool * (0.25f + 0.10f * unit(rng));
+    const float sign = unit(rng) < 0.5f ? -1.f : 1.f;
+    const float angle = tip.angle + sign * spread * (0.50f + 0.5f * unit(rng));
+    enqueue(end, heading, tip.axis, pool - side, 0);
+    enqueue(end, angle, angle, side, 0);
 }
 
 PhysObject::SplitResult FractureSolver::step(PhysObject& body)
 {
+    return advance(body,false);
+}
+
+PhysObject::SplitResult FractureSolver::advance(PhysObject& body, bool managed)
+{
     using Status=PhysObject::SplitResult::Status;
     if (!active()) return {};
-    const Tip tip=pending.back();
+    const Tip tip=pending.front();
     auto segment=nextSegment(body);
-    pending.pop_back();
+    pending.pop_front();
     auto result=body.split(tip.start,segment.end);
     if (result.status==Status::TooSmall)
     {
@@ -129,7 +206,13 @@ PhysObject::SplitResult FractureSolver::step(PhysObject& body)
     }
     if (result.status!=Status::Cut) return result;
     ++cuts;
-    if (!result.detached.empty() || cuts>=512) pending.clear();
-    else if (!segment.stop) branch(segment.end,tip);
+    if (cuts>=512 || (!managed && !result.detached.empty())) pending.clear();
+    else if (!segment.stop && result.detached.empty())
+    {
+        const auto first=pending.size();
+        branch(segment.end,tip);
+        if (managed)
+            for (auto i=first;i<pending.size();++i) pending[i].owner=&body;
+    }
     return result;
 }

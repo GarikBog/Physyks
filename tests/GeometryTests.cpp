@@ -1,5 +1,6 @@
 #include "Game.h"
-#include "FractureSolver.h"
+#include "../examples/BallContact.h"
+#include "DestructionSystem.h"
 #include "PhysObject.h"
 #include "PhysObjectsFactory.h"
 
@@ -207,10 +208,100 @@ namespace
     }
 
 
+    void destructionSystem()
+    {
+        DestructionSystem scene;
+        Material m;
+        m.alpha=0;
+        auto addWall=[&]() -> PhysObject& {
+            return scene.add(std::make_unique<PhysObject>(
+                std::vector<Triangle::Vertices>{first,second},Triangle::Texture{},m),100.f);
+        };
+        auto& wall=addWall();
+        const FractureSolver::Sample hits[]={
+            {{0,75},{1,0},1}, {{0,25},{1,0},1}, {{0,88},{1,0},1}
+        };
+        check(scene.begin(wall,hits,300,42),"start destruction");
+        Game::Tick(0.010f);
+        check(scene.count()==0,"destruction advanced too early");
+        Game::Tick(0.013f);
+        check(scene.count()==1,"automatic destruction tick");
+        check(scene.pieces().size()==2 && scene.active(),"lost pending cracks");
+        check(!scene.anchored(wall) && scene.anchored(*scene.pieces()[1]),"large top must be free");
+        scene.step();
+        scene.step();
+        check(scene.pieces().size()==4 && !scene.active(),"route cracks to both pieces");
+        double total=0;
+        int fixed=0;
+        for (const auto& part:scene.pieces())
+        {
+            total+=validate(*part);
+            if (scene.anchored(*part))
+            {
+                ++fixed;
+                check(part->hitTest({50,95}).has_value(),"wrong base");
+            }
+        }
+        check(fixed==1 && std::abs(total-10000)<0.01,"base or area lost");
+        scene.clear();
+        addWall();
+        scene.cut({50,-1},{50,101});
+        check(scene.pieces().size()==2 && scene.anchored(*scene.pieces()[0]) &&
+              scene.anchored(*scene.pieces()[1]),"both halves rest on foundation");
+    }
+
+    void ballContact()
+    {
+        PhysObject body({first,second});
+        check(!BallContact::sweep(body,{-80,50},{-19,50}),"ball missed");
+        check(!BallContact::sweep(body,{-60,-20},{170,-20}),"above wall");
+        check(!BallContact::sweep(body,{-60,50},{-60,50}),"zero drag");
+        const auto near=BallContact::sweep(body,{-23,50},{-18,50}).value();
+        const auto far=BallContact::sweep(body,{-300,50},{150,50}).value();
+        check(near.center==far.center && near.samples.size()==3 && far.samples.size()==3,"swept contact");
+        check(near.samples[0].position==Point(0,50),"front contact");
+        check(BallContact::sweep(body,{-50,3},{30,3}).value().samples.size()==2,"edge clipping");
+        check(BallContact::sweep(body,{160,50},{70,50}).value().samples[0].position==Point(100,50),"right edge");
+        const auto stamp=BallContact::sweep(body,{50,50},{-50,50}).value();
+        check(stamp.center==Point(50,50) && stamp.samples.size()==3,"inside to outside");
+        for (const auto& sample : stamp.samples)
+        {
+            const auto v=sample.position-stamp.center;
+            check(std::abs(std::hypot(v.x,v.y)-BallContact::radius)<0.001f,"rim sample radius");
+        }
+        auto pattern=[&](const BallContact& hit,unsigned seed) {
+            PhysObject target({first,second});
+            FractureSolver f;
+            f.beginContact(target,hit.samples,0,seed);
+            check(!f.active(),"zero power");
+            f.beginContact(target,hit.samples,180,seed);
+            check(std::abs(f.remaining()-180)<0.001f,"shared energy");
+            std::vector<Point> path;
+            double area=0;
+            while (f.active())
+            {
+                const auto stroke=f.preview(target).value();
+                if (path.size()<3) check(stroke.from==hit.samples[path.size()].position,"rim origin");
+                path.push_back(stroke.to);
+                const float before=f.remaining();
+                auto result=f.step(target);
+                check(f.remaining()<before,"contact energy decay");
+                for (const auto& part:result.detached) area+=validate(*part);
+            }
+            check(f.count()>=3 && std::abs(area+validate(target)-10000)<0.05,"contact mesh");
+            return path;
+        };
+        const auto reference=pattern(near,42);
+        check(reference==pattern(far,42),"air length changed impact");
+        check(reference!=pattern(near,43),"different seed same pattern");
+    }
+
     void propagation()
     {
         FractureSolver solver;
         FractureMaterial m;
+        // Isolate straight-line boundary and snapping tests from random bends.
+        m.alpha=0;
         {
             PhysObject body({first,second});
             solver.begin(body,{{0,30},{1,0},2},m,42);
@@ -248,8 +339,50 @@ namespace
             check(!solver.active() && std::abs(validate(body)-10000)<0.01,"corner stop");
             Game::config=old;
         }
+        m.alpha=48;
         const Triangle::Vertices a{vertex(100,100),vertex(700,100),vertex(700,500)};
         const Triangle::Vertices b{vertex(100,100),vertex(700,500),vertex(100,500)};
+        auto replay = [&](const Material& material, unsigned seed)
+        {
+            PhysObject body({a,b}, {}, material);
+            FractureSolver run;
+            run.begin(body,{{225,256},{375,0},375},body.material(),seed);
+            check(std::abs(run.remaining()-375)<0.001f, "initial energy split");
+            std::vector<Point> path;
+            double detachedArea=0;
+            while (run.active())
+            {
+                const auto segment=run.preview(body).value();
+                const auto again=run.preview(body).value();
+                check(again.from==segment.from && again.to==segment.to, "preview drift");
+                path.push_back(segment.to);
+                const float before=run.remaining();
+                auto result=run.step(body);
+                check(run.remaining()<before, "replay energy loss");
+                for (const auto& part:result.detached) detachedArea+=validate(*part);
+                check(path.size()<150, "unbounded replay");
+            }
+            check(std::abs(detachedArea+validate(body)-240000)<0.5,"replay area");
+            check(run.count()>=3,"short replay");
+            return path;
+        };
+        const Material glass{0.84f,0.16f,0.98f,72.f,1.f,{}};
+        const Material stone{0.65f,0.88f,0.86f,46.f,8.f,{}};
+        const auto path=replay(glass,42);
+        check(std::hypot(path.front().x-225.f, path.front().y-256.f)<40.f, "oversized initial segment");
+        {
+            PhysObject body({a,b}, {}, glass);
+            solver.begin(body,{{225,256},{375,0},375},body.material(),42);
+            check(solver.step(body).status==Status::Cut,"first radial cut");
+            check(solver.preview(body).value().from==Point(225,256),"next ray starts at impact");
+            solver.begin(body,{{100,320},{375,0},375},body.material(),42);
+            const auto entry=solver.preview(body).value();
+            check(solver.step(body).status==Status::Cut,"edge cut");
+            check(solver.preview(body).value().from==entry.to,"edge hit follows drag");
+        }
+        check(path==replay(glass,42),"same seed must replay the same path");
+        check(path!=replay(glass,43),"seed must affect growth");
+        check(path!=replay(stone,42),"material must affect growth");
         for (unsigned seed=0;seed<32;++seed)
         {
             PhysObject body({a,b});
@@ -457,6 +590,8 @@ int main(int argc, char** argv)
             check(r.detached.size()==1 && validate(body)+validate(*r.detached[0])==10000,"through cut");
         }
         propagation();
+        ballContact();
+        destructionSystem();
         factory();
         transforms();
         settings();

@@ -1,4 +1,4 @@
-add_game_executable(split_demo SplitDemo.cpp)
+add_game_executable(split_demo GeometryDemo.cpp)
 add_game_executable(geometry_tests GeometryTests.cpp)
 add_game_executable(tick_tests TickTests.cpp)
 set_target_properties(split_demo geometry_tests tick_tests PROPERTIES FOLDER "Tests")

@@ -38,7 +38,7 @@ add_library(game_core STATIC
     src/Config.h src/Config.cpp
     src/Triangle.h src/Triangle.cpp
     src/PhysObject.h src/PhysObject.cpp
-    src/FractureSolver.h src/FractureSolver.cpp
+    src/FractureSolver.h src/FractureSolver.cpp src/DestructionSystem.h
     src/PhysObjectsFactory.h src/PhysObjectsFactory.cpp
     src/ClickableObject.h src/ClickableObject.cpp
     src/DrawableObject.h src/DrawableObject.cpp
@@ -69,7 +69,7 @@ endfunction()
 
 add_game_executable(physycs_kursovaya src/main.cpp config.ini)
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT physycs_kursovaya)
-add_game_executable(wall_demo examples/SplitDemo.cpp)
+add_game_executable(wall_demo examples/WallDemo.cpp examples/SideScene.h examples/BallContact.h)
 
 option(PHYS_BUILD_TESTS "Build the tests and interactive demo" ON)
 if(PHYS_BUILD_TESTS)

@@ -1,6 +1,10 @@
-#pragma once
+#ifndef CONFIG
+#define CONFIG
 
 #include <filesystem>
+#include <memory>
+
+namespace sf { class Texture; }
 
 struct FractureMaterial
 {
@@ -9,7 +13,10 @@ struct FractureMaterial
     float retention = 0.72f;
     float alpha = 48.f; // degrees
     float branchLoss = 3.f;
+    std::shared_ptr<const sf::Texture> texture;
 };
+
+using Material = FractureMaterial;
 
 namespace Game
 {
@@ -26,3 +33,5 @@ namespace Game
     bool LoadConfig(const std::filesystem::path& path);
     bool ReloadConfig();
 }
+
+#endif // !CONFIG

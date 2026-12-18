@@ -14,12 +14,7 @@ public:
 
     // Elapsed time in seconds since the previous tick.
     virtual void Tick(float TimeDelta) = 0;
-protected:
-    ITickableObject(ITickableObject&&) : ITickableObject() {}
-    ITickableObject& operator=(ITickableObject&&) noexcept
-    {
-	return *this;
-    }
+
 };
 
 #endif // !I_TICKABLE_OBJECT

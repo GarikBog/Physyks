@@ -4,6 +4,7 @@
 #include <SFML/System/Clock.hpp>
 #include <algorithm>
 #include <fstream>
+#include "Catapulta.h"
 
 namespace Game
 {
@@ -107,32 +108,37 @@ namespace Game
             std::ofstream out("physics.csv");
             physics.exportState(out,bodies());
         }
+        if (event.type == sf::Event::LostFocus)
+        {
+            IClickableObject::EndDrag();
+            return;
+        }
+        if (event.type == sf::Event::MouseMoved)
+        {
+            IClickableObject::DragTo(window->mapPixelToCoords({event.mouseMove.x, event.mouseMove.y}));
+            return;
+        }
+
         const bool pressed = event.type == sf::Event::MouseButtonPressed;
         if (!pressed && event.type != sf::Event::MouseButtonReleased) return;
 
+        if (event.mouseButton.button != sf::Mouse::Left) return;
         auto pos = window->mapPixelToCoords({event.mouseButton.x, event.mouseButton.y});
+        if (!pressed && IClickableObject::DragTo(pos))
+        {
+            IClickableObject::EndDrag();
+            return;
+        }
         for (auto* object : clickable_objects)
         {
-            if (pressed && object->Click(pos)) return object->OnClick();
-            if (!pressed && object->Release(pos)) return object->OnRelease();
+            if (pressed ? object->Click(pos) : object->Release(pos)) return;
         }
     }
 
     void Run()
     {
-
-        Material stone;
-        stone.hardness = 0.8f;
-        stone.strength = 0.9f;
-		auto texture = std::make_shared<sf::Texture>();
-        if (texture->loadFromFile("../assets/stone.jpg"))
-            stone.texture = texture;
-
-        auto ball = PhysObjectsFactory::GetBall(50.f, stone);
-        //auto rect = PhysObjectsFactory::GetRect(200.f, 100.f, stone);
-
-        ball.setPosition({400.f, 300.f});   
-
+        auto ct = new Catapulta();
+        ct->SetPosition({ 400,300 });
         sf::Clock tickClock;
         while (window && window->isOpen())
         {
@@ -147,12 +153,7 @@ namespace Game
             window->clear(sf::Color(235, 240, 245));
             for (auto* object : drawable_objects) object->Draw(*window);
             const auto cursor = window->mapPixelToCoords(sf::Mouse::getPosition(*window));
-            for (auto* object : clickable_objects)
-            {
-                auto pos = cursor;
-                if (object->Hover(pos)) object->OnHover();
-                else object->OnUnhover();
-            }
+            for (auto* object : clickable_objects) object->Hover(cursor);
             if (diagnostics) physics.draw(*window,bodies());
             window->display();
         }

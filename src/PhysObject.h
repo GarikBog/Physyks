@@ -4,7 +4,6 @@
 #include "Config.h"
 #include "ITickableObject.h"
 #include "Triangle.h"
-#include "ITickableObject.h"
 #include "Physics.h"
 
 #include <optional>
@@ -26,6 +25,7 @@ public:
     const Neighbors& neighbors(std::size_t index) const { return graph_.at(index); }
 
     // The pivot starts at the area centroid. All positions are in world coordinates.
+    Point centroid() const;
     Point pivot() const { return pivot_; }
     void setPivot(Point point);        // Change the rotation center without moving the mesh.
     void setPosition(Point position);  // Translate the mesh so its pivot reaches position.
@@ -58,7 +58,6 @@ private:
     double tolerance() const;
     PhysObject() = default;
 
-    Point centroid() const;
     void cacheLocalPositions();
     void updateWorldPositions();
 

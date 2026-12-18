@@ -31,8 +31,41 @@ struct Replacer final : ITickableObject
     bool replaced = false;
 };
 
+struct HoverCounter final : IClickableObject
+{
+    int hovered = 0;
+    int exited = 0;
+    int clicks = 0;
+    int releases = 0;
+    bool IsInClickBorder(sf::Vector2f pos) const override
+    {
+        return sf::FloatRect(1, 0, 10, 5).contains(pos);
+    }
+    void OnHover() override { ++hovered; }
+    void OnUnhover() override { ++exited; }
+    void OnClick() override { ++clicks; }
+    void OnPress() override {}
+    void OnRelease() override { ++releases; }
+};
+
 int main()
 {
+    HoverCounter button;
+    if (button.Click({0,0}) || button.Release({11,0})) return 8;
+    if (button.clicks || button.releases) return 9;
+    if (!button.Click({1,0}) || !button.Release({10,4})) return 10;
+    if (button.clicks != 1 || button.releases != 1) return 11;
+    button.Hover({0,0});
+    if (button.exited != 0) return 5;
+    if (!button.Hover({1,0}) || !button.Hover({3,2})) return 12;
+    if (button.hovered != 1 || button.exited != 0) return 13;
+    button.Hover({0,0});
+    button.Hover({0,0});
+    if (button.hovered != 1 || button.exited != 1) return 6;
+    button.Hover({1,0});
+    button.Hover({0,0});
+    if (button.hovered != 2 || button.exited != 2) return 7;
+
     Counter first;
     {
         Replacer replacer;

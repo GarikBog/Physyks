@@ -25,6 +25,7 @@ namespace Game
         FractureMaterial material;
         unsigned seed = 42;
         double minTriangleArea = 0.01;
+        float CatapultaChargeSpeed = 1.f;
     };
 
     extern Config config;

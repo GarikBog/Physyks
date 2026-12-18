@@ -29,6 +29,13 @@ namespace Physics
         double inverseInertia() const { return fixed ? 0 : 1 / inertia; }
     };
 
+    struct Impact
+    {
+        unsigned a, b;
+        Vec point, normal; // From a towards b
+        double loss;
+    };
+
     struct World
     {
         double gravity = 9.81, airDensity = 1.225, drag = .47, ground = 0;
@@ -36,6 +43,7 @@ namespace Physics
         double time = 0, accumulator = 0, airLoss = 0, impactLoss = 0, frictionLoss = 0;
         double step = 1. / 240., maxSubstep = 1. / 240.;
         std::vector<Vec> contacts;
+        std::vector<Impact> impacts;
         // External springs and damage use the same substep as free bodies.
         std::function<void(double)> forces, afterContacts;
         void advance(const std::vector<Body*>& bodies, double elapsed);

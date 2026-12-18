@@ -155,7 +155,10 @@ namespace Physics
                 constexpr double bounceThreshold = .2;
                 double e = first && vn < -bounceThreshold ? std::min(a.restitution,b.restitution) : 0;
                 double j = -(1+e)*vn/effective(n);
-                world.impactLoss += apply(n*j);
+                const double loss = apply(n*j);
+                world.impactLoss += loss;
+                if (first && vn < -bounceThreshold && loss > 0)
+                    world.impacts.push_back({a.id,b.id,p,n,loss});
                 Vec t = perp(n);
                 double limit = std::sqrt(a.friction*b.friction)*j;
                 world.frictionLoss += apply(t*std::clamp(-dot(relative(),t)/effective(t),-limit,limit));
@@ -218,6 +221,7 @@ namespace Physics
     {
         if (step <= 0 || maxSubstep <= 0 || !std::isfinite(elapsed) || elapsed < 0)
             throw std::invalid_argument("Invalid time step");
+        impacts.clear();
         Body floor = Body::box({0,ground},{1,1},1);
         floor.fixed = true;
         floor.restitution = 1;

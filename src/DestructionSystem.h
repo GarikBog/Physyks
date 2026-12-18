@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FractureSolver.h"
+#include <numbers>
 #include "ITickableObject.h"
 #include <algorithm>
 #include <cmath>
@@ -33,6 +34,44 @@ class DestructionSystem : public ITickableObject
         return false;
     }
 
+    static double area(const PhysObject& mesh)
+    {
+        double sum = 0;
+        for (std::size_t i=0; i<mesh.size(); ++i) sum += mesh.triangle(i).area();
+        return sum;
+    }
+
+    void rebuild(PhysObject& mesh, const Physics::Body& parent, double density)
+    {
+        const auto center = mesh.pivot();
+        const double angle = -mesh.rotation()*std::numbers::pi/180.;
+        const double c = std::cos(angle), s = std::sin(angle);
+        Physics::Vec half{};
+        for (std::size_t i=0; i<mesh.size(); ++i)
+            for (const auto& v : mesh.triangle(i).vertices())
+            {
+                const auto d = v.position-center;
+                half.x = std::max(half.x,std::abs(c*d.x-s*d.y));
+                half.y = std::max(half.y,std::abs(s*d.x+c*d.y));
+            }
+        // Approximate irregular fragments with smaller boxes to limit overlap.
+        const double fill = std::sqrt(area(mesh)/(4*half.x*half.y));
+        auto box = Physics::Body::box({center.x/Physics::scale,
+            (Game::window_height-center.y)/Physics::scale},
+            half*(2*fill/Physics::scale),density*area(mesh));
+        box.fixed = anchored(mesh);
+        box.angle = angle;
+        box.friction = parent.friction;
+        box.restitution = parent.restitution;
+        if (!box.fixed)
+        {
+            const auto r = box.position-parent.position;
+            box.velocity = parent.velocity + Physics::Vec{-r.y,r.x}*parent.omega;
+            box.omega = parent.omega;
+        }
+        mesh.body = box;
+    }
+
     void collect(PhysObject& original, PhysObject::SplitResult& result)
     {
         if (result.detached.empty()) return;
@@ -49,15 +88,42 @@ class DestructionSystem : public ITickableObject
         }
         std::erase_if(solver.pending,[](const auto& tip){return !tip.owner;});
 
+        const auto parent = original.body;
+        const auto first = bodies.size();
         const auto base=bases.extract(&original);
         for (auto& part:result.detached)
             add(std::move(part),base.empty() ? std::nullopt : std::optional<float>(base.mapped()));
         if (!base.empty() && touchesBase(original,base.mapped()))
             bases.emplace(&original,base.mapped());
+        if (parent)
+        {
+            double total = area(original);
+            for (auto i=first; i<bodies.size(); ++i) total += area(*bodies[i]);
+            const double density = parent->mass/total;
+            rebuild(original,*parent,density);
+            original.body->id = parent->id;
+            for (auto i=first; i<bodies.size(); ++i) rebuild(*bodies[i],*parent,density);
+        }
     }
 
 public:
-    void Tick(float dt) override { update(dt); }
+    void Tick(float dt) override
+    {
+        if (active()) { update(dt); return; }
+        // Finish each physical cut before the next integration moves its tips.
+        const auto count = bodies.size();
+        for (std::size_t i=0; i<count; ++i)
+        {
+            auto& mesh = *bodies[i];
+            if (!mesh.destructible || mesh.destructible->pending.empty()) continue;
+            if (mesh.body) mesh.Tick(0);
+            const auto hit = mesh.destructible->pending.front();
+            mesh.destructible->pending.pop_front();
+            const FractureSolver::Sample sample{hit.point,hit.direction,1};
+            begin(mesh,{&sample,1},hit.energy,Game::config.seed);
+            while (active()) step();
+        }
+    }
 
     const auto& pieces() const { return bodies; }
     bool anchored(const PhysObject& body) const { return bases.contains(&body); }
@@ -70,6 +136,7 @@ public:
     PhysObject& add(std::unique_ptr<PhysObject> body, std::optional<float> baseY={})
     {
         if (!body) throw std::invalid_argument("Missing body");
+        if (!body->destructible) body->destructible.emplace();
         auto& obj=*bodies.emplace_back(std::move(body));
         if (baseY && touchesBase(obj,*baseY)) bases.emplace(&obj,*baseY);
         return obj;

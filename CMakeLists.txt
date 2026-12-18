@@ -41,7 +41,7 @@ add_library(game_core STATIC
     src/Config.h src/Config.cpp
     src/Triangle.h src/Triangle.cpp
     src/PhysObject.h src/PhysObject.cpp
-    src/FractureSolver.h src/FractureSolver.cpp src/DestructionSystem.h
+    src/FractureSolver.h src/FractureSolver.cpp src/DestructionSystem.h src/Destructible.h
     src/PhysObjectsFactory.h src/PhysObjectsFactory.cpp
     src/ClickableObject.h src/ClickableObject.cpp
     src/DrawableObject.h src/DrawableObject.cpp

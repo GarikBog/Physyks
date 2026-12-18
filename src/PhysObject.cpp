@@ -375,6 +375,7 @@ PhysObject::SplitResult PhysObject::apply(Plan plan)
         piece->cacheLocalPositions();
     }
     retained.body = body;
+    retained.destructible = std::move(destructible);
     *this = std::move(retained);
     return result;
 }

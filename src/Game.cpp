@@ -4,7 +4,9 @@
 #include <SFML/System/Clock.hpp>
 #include <algorithm>
 #include <fstream>
+
 #include "Catapulta.h"
+#include "DestructionSystem.h"
 
 namespace Game
 {
@@ -59,11 +61,15 @@ namespace Game
         if (it != objects.end()) *it = nullptr;
     }
 
+    static std::vector<PhysObject*> meshes;
+    void RegisterPhysObject(PhysObject* mesh) { meshes.push_back(mesh); }
+    void UnregisterPhysObject(PhysObject* mesh) { std::erase(meshes, mesh); }
+
     static std::vector<Physics::Body*> bodies()
     {
         std::vector<Physics::Body*> result;
-        for (auto* object : tickableObjects())
-            if (auto* mesh = dynamic_cast<PhysObject*>(object); mesh && mesh->body)
+        for (auto* mesh : meshes)
+            if (mesh->body)
             {
                 if (!mesh->body->id) mesh->body->id = nextId++;
                 result.push_back(&*mesh->body);
@@ -75,6 +81,20 @@ namespace Game
     {
         auto& objects = tickableObjects();
         physics.advance(bodies(),TimeDelta);
+        // Deliver after all substeps, before any mesh is cut or removed.
+        for (const auto& hit : physics.impacts)
+        {
+            for (auto* mesh : meshes)
+            {
+                if (!mesh->destructible || !mesh->body) continue;
+                const auto id = mesh->body->id;
+                if (id != hit.a && id != hit.b) continue;
+                const auto n = id == hit.b ? hit.normal : -hit.normal;
+                constexpr double unitsPerJoule = 0.08;
+                mesh->destructible->Hit(Physics::screen(hit.point),
+                    {float(n.x),float(-n.y)},float(hit.loss*unitsPerJoule));
+            }
+        }
         const auto count = objects.size();
         for (std::size_t i = 0; i < count; ++i)
             if (auto* object = objects[i]) object->Tick(TimeDelta);
@@ -135,22 +155,50 @@ namespace Game
         }
     }
 
+    PhysObject& AddWall(DestructionSystem& scene)
+    {
+        constexpr float width = 100, height = 340;
+        auto wall = std::make_unique<PhysObject>(
+            PhysObjectsFactory::GetRect(width,height,config.material));
+        wall->body = Physics::Body::box({680/Physics::scale,height/(2*Physics::scale)},
+            {width/Physics::scale,height/Physics::scale},800);
+        wall->body->fixed = true;
+        wall->Tick(0);
+        return scene.add(std::move(wall),float(window_height));
+    }
+
     void Run()
     {
-        auto ct = new Catapulta();
-        ct->SetPosition({ 400,300 });
+        Catapulta launcher;
+        launcher.SetPosition({ 365,520 });
+        DestructionSystem scene;
+        AddWall(scene);
+        window->setKeyRepeatEnabled(false);
         sf::Clock tickClock;
         while (window && window->isOpen())
         {
             sf::Event event{};
-            while (window->isOpen() && window->pollEvent(event)) handleEvent(event);
+            while (window->isOpen() && window->pollEvent(event))
+            {
+                if (event.type == sf::Event::KeyPressed && event.key.code == sf::Keyboard::Space)
+                    launcher.StartCharging();
+                if (event.type == sf::Event::KeyReleased && event.key.code == sf::Keyboard::Space)
+                    launcher.StartReturn();
+                if (event.type == sf::Event::KeyPressed && event.key.code == sf::Keyboard::R)
+                {
+                    projectile().reset();
+                    scene.clear();
+                    AddWall(scene);
+                }
+                handleEvent(event);
+            }
             if (!window->isOpen()) break;
 
             const float TimeDelta = tickClock.restart().asSeconds();
             Tick(TimeDelta);
             if (!window || !window->isOpen()) break;
 
-            window->clear(sf::Color(235, 240, 245));
+            window->clear(sf::Color(61, 83, 105));
             for (auto* object : drawable_objects) object->Draw(*window);
             const auto cursor = window->mapPixelToCoords(sf::Mouse::getPosition(*window));
             for (auto* object : clickable_objects) object->Hover(cursor);

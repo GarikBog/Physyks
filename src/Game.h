@@ -10,6 +10,9 @@
 #include <memory>
 #include <vector>
 
+class PhysObject;
+class DestructionSystem;
+
 namespace Game
 {
     inline constexpr unsigned window_width = 800;
@@ -33,6 +36,7 @@ namespace Game
     void UnregisterTickableObject(ITickableObject* obj);
     void Tick(float TimeDelta);
 
+    PhysObject& AddWall(DestructionSystem& scene);
     void Initialize();
     void Run();
     void End();

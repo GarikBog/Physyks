@@ -7,3 +7,7 @@ add_test(NAME tick COMMAND tick_tests)
 
 add_game_executable(physics_tests PhysicsTests.cpp)
 add_test(NAME physics COMMAND physics_tests)
+
+add_game_executable(integration_tests IntegrationTests.cpp)
+add_test(NAME integration COMMAND integration_tests)
+set_tests_properties(integration PROPERTIES TIMEOUT 20)

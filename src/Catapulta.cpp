@@ -151,13 +151,23 @@ void Catapulta::Tick(float TimeDelta)
 	}
 	case State::Returning:
 	{
-		attackPartReturningSpeed += spring.CalcCurrentForce() * TimeDelta;
-		double newAngle = std::clamp(attackPart.rotation() - attackPartReturningSpeed * TimeDelta, (double)minAngle, (double)maxAngle);
-		attackPart.setRotation(newAngle);
-		if (newAngle == maxAngle) {
+		// Integrate the spring in small steps even on slow frames.
+        while (TimeDelta > 0 && attackPart.rotation() < maxAngle)
+        {
+            const float h = std::min(TimeDelta, 1.f/240);
+            attackPartReturningSpeed += spring.CalcCurrentForce() * h;
+            attackPart.setRotation(std::clamp(attackPart.rotation() - attackPartReturningSpeed*h,
+                                              double(minAngle),double(maxAngle)));
+            UpdateSpring();
+            TimeDelta -= h;
+        }
+        if (attackPart.rotation() == maxAngle) {
 			float omega = attackPartReturningSpeed * (3.14159265f / 180.0f);
 			sf::Vector2f velocity = GetBallDirection() * omega;
-			Game::SpawnProjectile(GetReleasePoint(), velocity);
+			const auto pos = GetReleasePoint();
+            constexpr float scale = float(Physics::scale);
+            Game::SpawnProjectile({pos.x/scale,(Game::window_height-pos.y)/scale},
+                                  {velocity.x/scale,-velocity.y/scale});
 			state = State::Idle;
 			chargeProcess = 0.f;
 			attackPartReturningSpeed = 0.f;
@@ -221,7 +231,7 @@ Catapulta::Catapulta()
 {
 	chargeButton = std::make_unique<ChargeButton>(this);
 	chargeButton->SetPos(base.pivot() + sf::Vector2f{-350.f, -75.f});
-	if (chargeButtonTexture.loadFromFile("../assets/stone.jpg")) {
+	if (chargeButtonTexture.loadFromFile((std::filesystem::path(GAME_CONFIG_PATH).parent_path() / "assets/stone.jpg").string())) {
 		chargeButton->SetTexture(chargeButtonTexture);
 		chargeButton->SetScale({0.025f, 0.025f});
 	}
@@ -251,10 +261,10 @@ float Catapulta::GetChargeFraction() const
 
 void Catapulta::StartCharging()
 {
-	state = State::Charging;
+	if (state == State::Idle) state = State::Charging;
 }
 
 void Catapulta::StartReturn()
 {
-	state = State::Returning;
+	if (state == State::Charging) state = State::Returning;
 }

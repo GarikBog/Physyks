@@ -106,7 +106,7 @@ private:
 	float minAngle = 0, maxAngle = 45, currentAngle = 45;
 
 
-	float attackPartReturningSpeed = 10;
+	float attackPartReturningSpeed = 0;
 
 	inline static const float radius = 500.f;
 

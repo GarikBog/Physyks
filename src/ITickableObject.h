@@ -6,6 +6,9 @@ class ITickableObject
 public:
     ITickableObject();
     virtual ~ITickableObject();
+    // Registration belongs to the object's address, not the moved state.
+    ITickableObject(ITickableObject&&) : ITickableObject() {}
+    ITickableObject& operator=(ITickableObject&&) noexcept { return *this; }
     ITickableObject(const ITickableObject&) = delete;
     ITickableObject& operator=(const ITickableObject&) = delete;
 

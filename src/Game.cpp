@@ -3,6 +3,7 @@
 
 #include <SFML/System/Clock.hpp>
 #include <algorithm>
+#include <fstream>
 
 namespace Game
 {
@@ -15,8 +16,27 @@ namespace Game
     void UnregisterClickableObject(IClickableObject* obj) { std::erase(clickable_objects, obj); }
     void UnregisterDrawableObject(IDrawableObject* obj) { std::erase(drawable_objects, obj); }
 
+    Physics::World physics;
+    double projectileRadius = .25, projectileDensity = 2000;
+    static bool diagnostics = false;
+    static unsigned nextId = 1;
+
+    static std::unique_ptr<PhysObject>& projectile()
+    {
+        static std::unique_ptr<PhysObject> shot;
+        return shot;
+    }
+
     void SpawnProjectile(sf::Vector2f position, sf::Vector2f velocity)
     {
+        auto body = Physics::Body::sphere(Physics::Vec(position),projectileRadius,projectileDensity);
+        body.velocity = Physics::Vec(velocity);
+        body.id = nextId++;
+        auto shot = std::make_unique<PhysObject>(PhysObjectsFactory::GetBall(
+            float(projectileRadius*Physics::scale),config.material));
+        shot->body = body;
+        shot->Tick(0);
+        projectile() = std::move(shot);
     }
 
     static std::vector<ITickableObject*>& tickableObjects()
@@ -38,9 +58,22 @@ namespace Game
         if (it != objects.end()) *it = nullptr;
     }
 
+    static std::vector<Physics::Body*> bodies()
+    {
+        std::vector<Physics::Body*> result;
+        for (auto* object : tickableObjects())
+            if (auto* mesh = dynamic_cast<PhysObject*>(object); mesh && mesh->body)
+            {
+                if (!mesh->body->id) mesh->body->id = nextId++;
+                result.push_back(&*mesh->body);
+            }
+        return result;
+    }
+
     void Tick(float TimeDelta)
     {
         auto& objects = tickableObjects();
+        physics.advance(bodies(),TimeDelta);
         const auto count = objects.size();
         for (std::size_t i = 0; i < count; ++i)
             if (auto* object = objects[i]) object->Tick(TimeDelta);
@@ -67,6 +100,13 @@ namespace Game
         if (event.type == sf::Event::KeyPressed && event.key.code == sf::Keyboard::F5)
             ReloadConfig();
 
+        if (event.type == sf::Event::KeyPressed && event.key.code == sf::Keyboard::F2)
+            diagnostics = !diagnostics;
+        if (event.type == sf::Event::KeyPressed && event.key.code == sf::Keyboard::F3)
+        {
+            std::ofstream out("physics.csv");
+            physics.exportState(out,bodies());
+        }
         const bool pressed = event.type == sf::Event::MouseButtonPressed;
         if (!pressed && event.type != sf::Event::MouseButtonReleased) return;
 
@@ -113,6 +153,7 @@ namespace Game
                 if (object->Hover(pos)) object->OnHover();
                 else object->OnUnhover();
             }
+            if (diagnostics) physics.draw(*window,bodies());
             window->display();
         }
         End();
@@ -120,6 +161,7 @@ namespace Game
 
     void End()
     {
+        projectile().reset();
         window.reset();
     }
 }

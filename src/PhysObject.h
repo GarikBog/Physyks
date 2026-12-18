@@ -4,6 +4,8 @@
 #include "Config.h"
 #include "ITickableObject.h"
 #include "Triangle.h"
+#include "ITickableObject.h"
+#include "Physics.h"
 
 #include <optional>
 #include <vector>
@@ -45,10 +47,9 @@ public:
     // The largest component stays here. The caller owns the detached objects.
     [[nodiscard]] SplitResult split(Point from, Point to);
 
-
-
-
-	void Tick(float TimeDelta) override;
+    // Geometry-only objects stay outside the solver until explicitly activated.
+    std::optional<Physics::Body> body;
+    void Tick(float TimeDelta) override;
 
 private:
     struct Plan;

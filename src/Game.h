@@ -3,6 +3,7 @@
 
 #include "ClickableObject.h"
 #include "Config.h"
+#include "Physics.h"
 #include "DrawableObject.h"
 #include "ITickableObject.h"
 
@@ -23,6 +24,9 @@ namespace Game
     void UnregisterClickableObject(IClickableObject* obj);
     void UnregisterDrawableObject(IDrawableObject* obj);
 
+    extern Physics::World physics;
+    extern double projectileRadius, projectileDensity;
+    // SI: metres, metres per second, Y up. Replaces the previous projectile.
     void SpawnProjectile(sf::Vector2f position, sf::Vector2f velocity);
 
     void RegisterTickableObject(ITickableObject* obj);

@@ -3,7 +3,9 @@
 #include "PhysObject.h"
 #include "ClickableObject.h"
 #include "Spring.h"
+#include <array>
 #include <memory>
+#include <vector>
 
 class Catapulta;
 
@@ -65,7 +67,7 @@ class Catapulta : public ITickableObject
 {
 public:
 	Catapulta();
-	~Catapulta() override = default;
+	~Catapulta() override;
 
 	// World position of the base pivot.
 	void SetPosition(sf::Vector2f position);
@@ -76,8 +78,14 @@ public:
 
 	void Tick(float TimeDelta) override;
 
+	// Center of the open cavity in screen pixels. Changing material replaces
+	// only the current round and sets the material for subsequent reloads.
+	sf::Vector2f GetBucketCenter() const;
+	void SpawnProjectile();
+	void SpawnProjectile(const Material& material);
+	const PhysObject* LoadedProjectile() const { return loaded.get(); }
 
-	// physics
+	// Tangent in screen pixels per radian of clockwise rotation.
 	sf::Vector2f GetBallDirection() const;
 	sf::Vector2f GetReleasePoint() const;
 private:
@@ -85,12 +93,15 @@ private:
 	enum class State {
 		Idle,
 		Charging,
-		Returning
+		Returning,
+		Releasing
 	};
 
-	float chargeProcess = 0;
-
 	PhysObject base;
+	std::array<PhysObject, 3> bucket;
+	Material projectileMaterial = Game::config.material;
+	std::unique_ptr<PhysObject> loaded;
+	std::vector<std::unique_ptr<PhysObject>> fired;
 	PhysObject attackPart;
 	void UpdateSpring();
 	sf::Vector2f pointA;
@@ -100,16 +111,27 @@ private:
 	sf::Texture chargeButtonTexture;
 	std::unique_ptr<ChargeButton> chargeButton;
 
+	static constexpr float radius = 500.f;
+	// GetCatapultaAttackPart scales the 420-unit arm to radius / 2.
+	static constexpr float bucketScale = radius / (2.f * 420.f);
+	static constexpr float wallThickness = 30.f * bucketScale;
+	static constexpr float bucketWidth = 140.f * bucketScale;
+	static constexpr float bucketDepth = 60.f * bucketScale;
+	static constexpr double minAngle = 0, maxAngle = 45; // degrees
+	static constexpr double armMassKg = 2400.0; // Arm and bucket only, calibrated for the demo.
+	double momentOfInertia = 0; // kg m^2 about the pivot
+	double angularSpeed = 0; // rad/s, clockwise
+	Physics::Vec latchOffset{};
+	double reloadTime = 0;
+	double lastWorldTime = 0;
+	struct Stepper;
+	void Step(double dt);
+	void UpdateBucket(double omega);
+	void PlaceProjectile();
+	void CheckRelease();
 
-
-	//physics
-	float minAngle = 0, maxAngle = 45, currentAngle = 45;
-
-
-	float attackPartReturningSpeed = 0;
-
-	inline static const float radius = 500.f;
-
+	double AngularAcceleration() const;
+	void AdvanceReturn(double step);
 };
 
 #endif // !CATAPULTA

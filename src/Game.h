@@ -15,8 +15,8 @@ class PhysObject;
 
 namespace Game
 {
-    inline constexpr unsigned window_width = 800;
-    inline constexpr unsigned window_height = 600;
+    inline constexpr unsigned window_width = 1024;
+    inline constexpr unsigned window_height = 768;
 
     extern std::unique_ptr<sf::RenderWindow> window;
     extern std::vector<IClickableObject*> clickable_objects;

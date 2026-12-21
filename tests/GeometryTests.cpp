@@ -431,10 +431,81 @@ namespace
         check(reference!=pattern(near,43),"different seed same pattern");
     }
 
+    void cornerImpacts()
+    {
+        const auto saved=Game::config;
+        Game::config.minTriangleArea=.1;
+        Game::config.minTriangleAltitude=.05;
+        Material m;
+        m.strength=.95f;
+        m.retention=.94f;
+        m.alpha=90;
+        m.normalResistance=2.5f;
+        m.branchLoss=.1f;
+        FractureSolver solver;
+
+        // Count actual first cuts (not subsequent branches) from a rotated vertex.
+        for (int level=0;level<=4;++level)
+        {
+            m.hardness=level*.25f;
+            auto wall=PhysObjectsFactory::GetRect(100,1000,m);
+            wall.setPosition({680,580});
+            wall.setRotation(27);
+            wall.destructible.emplace();
+            const auto corner=wall.triangle(0).vertices()[0].position;
+            const auto x=(wall.triangle(0).vertices()[1].position-corner)/100.f;
+            const FractureSolver::Sample sample{corner,x+Point(-x.y,x.x),1};
+            solver.beginContact(wall,{&sample,1},422.7f,42);
+            check(std::abs(solver.remaining()-422.7f)<.001f,"fan conservation");
+            for (int i=0;i<3+level;++i)
+            {
+                const auto ray=solver.preview(wall);
+                check(ray && ray->from==corner && wall.hitTest((ray->to+corner)*.5f),
+                      "corner ray outside material");
+                check(solver.step(wall).status==Status::Cut,"missing initial cut");
+            }
+            const auto next=solver.preview(wall);
+            check(!next || next->from!=corner,"too many initial rays");
+        }
+
+        m.hardness=0;
+        auto length=[&](float energy) {
+            auto wall=PhysObjectsFactory::GetRect(100,1000,m);
+            const FractureSolver::Sample sample{{-50,-500},{1,1},1};
+            solver.beginContact(wall,{&sample,1},energy,42);
+            float total=0;
+            while (const auto ray=solver.preview(wall))
+            {
+                const auto d=ray->to-ray->from;
+                if (solver.step(wall).status==Status::Cut) total+=std::hypot(d.x,d.y);
+            }
+            return total;
+        };
+        // These energies straddle the former abrupt three-ray threshold.
+        const float weak=length(64.293f);
+        check(weak>0 && length(67.632f)>=weak,"stronger corner impact lost its main crack");
+
+        auto wall=PhysObjectsFactory::GetRect(100,1000,m);
+        const FractureSolver::Sample patch[]={{{-50,0},{1,0},1},{{-55,-502},{1,0},2}};
+        solver.beginContact(wall,patch,150,42);
+        check(std::abs(solver.remaining()-150)<.001f,"invalid patch consumed energy");
+        // A straight cut along an existing boundary cannot change the mesh.
+        // Its share must reach the other start without creating extra energy.
+        m.alpha=0;
+        auto straight=PhysObjectsFactory::GetRect(100,1000,m);
+        const FractureSolver::Sample edge[]={{{-50,-500},{1,0},1},{{-50,0},{1,0},1}};
+        solver.beginContact(straight,edge,120,42);
+        check(solver.step(straight).status==Status::NoChange &&
+              std::abs(solver.remaining()-120)<.001f,"lost rejected ray energy");
+        check(solver.step(straight).status==Status::Cut,"missing surviving cut");
+        Game::config=saved;
+    }
+
     void propagation()
     {
         FractureSolver solver;
         FractureMaterial m;
+        m.strength=.55f; // Fixed resistance for the weak crossing below.
         // Isolate straight-line boundary and snapping tests from random bends.
         m.alpha=0;
         {
@@ -865,6 +936,7 @@ int main(int argc, char** argv)
             auto r=body.fracture(start,end);
             check(r.detached.size()==1 && validate(body)+validate(*r.detached[0])==10000,"through cut");
         }
+        cornerImpacts();
         propagation();
         ballContact();
         destructionSystem();

@@ -17,9 +17,9 @@ namespace
     struct Preset { const char* name; sf::Color shade; Material material; };
     const Preset presets[] = {
         {"Config",   {176,176,173}, {}},
-        {"Concrete", {194,186,172}, {0.24f, 0.48f, 0.93f, 82.f, 3.f, {}}},
-        {"Glass",    {176,209,221}, {0.84f, 0.16f, 0.98f, 72.f, 1.f, {}}},
-        {"Stone",    {161,169,178}, {0.65f, 0.88f, 0.86f, 46.f, 8.f, {}}}
+        {"Concrete", {194,186,172}, {.hardness=.24f, .strength=.48f, .retention=.93f, .alpha=82.f, .branchLoss=3.f}},
+        {"Glass",    {176,209,221}, {.hardness=.84f, .strength=.16f, .retention=.98f, .alpha=72.f, .branchLoss=1.f}},
+        {"Stone",    {161,169,178}, {.hardness=.65f, .strength=.88f, .retention=.86f, .alpha=46.f, .branchLoss=8.f}}
     };
 
     class WallDemo

@@ -8,6 +8,34 @@ namespace
     using Point=PhysObject::Point;
     float norm(Point v) { return std::hypot(v.x,v.y); }
     double cross(Point a,Point b) { return double(a.x)*b.y-double(a.y)*b.x; }
+    constexpr float degree=std::numbers::pi_v<float>/180.f;
+    Point directionOf(float angle) { return {std::cos(angle),std::sin(angle)}; }
+
+    // Only snap along the contacted exterior edge. A vertex on the other side
+    // of a thin wall (or on a previous crack) is not a valid replacement.
+    Point contactOrigin(const PhysObject& body,Point p)
+    {
+        // Bound the correction even if the configured fragment limit is large.
+        const auto& cfg=Game::config;
+        const double area=body.body && body.destructible ? cfg.minFragmentArea : cfg.minTriangleArea;
+        float nearest=std::clamp(float(std::sqrt(2*area)),1.5f,6.f);
+        Point result=p;
+        for (std::size_t i=0;i<body.size();++i)
+        {
+            const auto& t=body.triangle(i);
+            for (std::size_t e=0;e<3;++e)
+            {
+                if (body.neighbors(i)[e] || t.cracked(e) || !t.onEdge(e,p,.001)) continue;
+                for (auto v:{e,(e+1)%3})
+                {
+                    const auto corner=t.vertices()[v].position;
+                    const float distance=norm(corner-p);
+                    if (distance<nearest) { nearest=distance; result=corner; }
+                }
+            }
+        }
+        return result;
+    }
 }
 
 void FractureSolver::begin(const PhysObject& body, Impact impact, FractureMaterial material, unsigned seed)
@@ -62,38 +90,116 @@ void FractureSolver::beginContact(const PhysObject& body, std::span<const Sample
     rng.seed(seed);
     if (samples.empty() || !std::isfinite(energy) || energy<threshold()) return;
 
-    // Weak impacts only open the central crack. Never multiply energy by sample count.
-    float total=0;
-    float smallest=samples.front().weight;
-    for (const auto& sample : samples)
+    // Filter the contact patch before normalizing weights. In particular a
+    // missing side sample must not consume any of the impact's energy.
+    std::vector<Sample> contacts;
+    float total=0, smallest=INFINITY;
+    for (auto sample:samples)
     {
         if (!(sample.weight>0) || !std::isfinite(sample.weight)) return;
+        const float length=norm(sample.direction);
+        if (!std::isfinite(length) || length<=0 || !std::isfinite(norm(sample.position))) continue;
+        const auto snapped=contactOrigin(body,sample.position);
+        // Straight cuts cannot turn away from a boundary after snapping.
+        if ((mat.alpha>0 && mat.fractureAngle>0) ||
+            trace(body,snapped,snapped+sample.direction/length).end!=snapped)
+            sample.position=snapped;
+        if (!body.hitTest(sample.position) &&
+            !body.hitTest(sample.position+sample.direction*(.002f/length))) continue;
+        contacts.push_back(sample);
         total+=sample.weight;
         smallest=std::min(smallest,sample.weight);
     }
-    const bool centralOnly=energy*smallest/total<threshold();
-    std::uniform_real_distribution<float> jitter(-1.f,1.f);
-    for (const auto& sample : samples)
+    if (contacts.empty() || !std::isfinite(total)) return;
+    if (energy*smallest/total<threshold())
     {
-        const float share=centralOnly ? energy : energy*sample.weight/total;
-        normal=std::atan2(sample.direction.y,sample.direction.x);
-        const float angle=normal+jitter(rng)*mat.alpha*.0018f;
-        const float center=share*mat.centralEnergyShare;
-        const float side=(share-center)*.5f;
-        if (mat.normalResistance>0 && mat.fractureAngle>0 && mat.alpha>0 &&
-            std::min(center,side)>=std::max(2*threshold(),20.f))
-        {
-            enqueue(sample.position,angle,angle,center,0);
-            for (float sign:{-1.f,1.f})
-            {
-                const float axis=normal+sign*std::clamp(mat.fractureAngle+jitter(rng)*3,1.f,89.f)
-                    *std::numbers::pi_v<float>/180;
-                enqueue(sample.position,axis,axis,side,0);
-            }
-        }
-        else enqueue(sample.position,angle,angle,share,0);
-        if (centralOnly) break;
+        contacts.resize(1);
+        total=contacts.front().weight;
     }
+    // Process the primary ray of every sample before its side rays.
+    std::size_t primaryCount=0;
+    for (const auto& sample:contacts)
+    {
+        const auto first=pending.size();
+        startFan(body,sample,energy*(sample.weight/total));
+        std::rotate(pending.begin()+primaryCount,pending.begin()+first,pending.begin()+first+1);
+        ++primaryCount;
+    }
+    for (auto& tip:pending) tip.initial=true;
+}
+
+void FractureSolver::startFan(const PhysObject& body,const Sample& sample,float energy)
+{
+    const Point start=sample.position;
+    normal=std::atan2(sample.direction.y,sample.direction.x);
+    if (mat.alpha==0 || mat.fractureAngle==0)
+    {
+        enqueue(start,normal,normal,energy,0);
+        return;
+    }
+
+    // Find a continuous sector inside the mesh, including on rotated fragments.
+    // Probe a short useful run, not just the first point beyond the boundary.
+    const auto inside=[&](float angle) {
+        const Point dir=directionOf(angle);
+        if (!body.hitTest(start+dir*.05f)) return false;
+        const auto segment=trace(body,start,start+dir*6.f);
+        return segment.event!=Event::Stop || norm(segment.end-start)>=5.99f;
+    };
+    constexpr float increment=3*degree;
+    float axis=normal;
+    if (!inside(axis))
+    {
+        bool found=false;
+        for (int i=1;i<=30 && !found;++i)
+            for (float sign:{-1.f,1.f})
+                if (inside(normal+sign*i*increment))
+                {
+                    axis=normal+sign*i*increment;
+                    found=true;
+                    break;
+                }
+        // A thin fragment can still be cut through in less than six pixels.
+        if (!found) { enqueue(start,normal,normal,energy,0); return; }
+    }
+    const auto limit=[&](float sign) {
+        float angle=axis;
+        while (std::abs(angle+sign*increment-normal)<=90*degree && inside(angle+sign*increment))
+            angle+=sign*increment;
+        return angle;
+    };
+    const float lo=limit(-1),hi=limit(1);
+    const auto jitter=std::uniform_real_distribution<float>(-1,1)(rng)*mat.alpha*.0018f;
+    const float center=std::clamp(normal+jitter,std::lerp(lo,hi,.25f),std::lerp(lo,hi,.75f));
+    const float left=std::min(mat.fractureAngle*degree,.8f*(center-lo));
+    const float right=std::min(mat.fractureAngle*degree,.8f*(hi-center));
+
+    // Reserve enough for the principal crack to grow before adding side rays.
+    // At high energies the material's requested central fraction takes over.
+    const float reserve=std::max(2*threshold(),24*costPerPixel(center));
+    const float primary=std::min(energy,std::max(reserve,energy*mat.centralEnergyShare));
+    const float sideBudget=energy-primary;
+    int sides=2+int(std::round(4*mat.hardness));
+    const float minimum=std::max(threshold(),6*costPerPixel(normal));
+    sides=int(std::min(float(sides),sideBudget/minimum));
+    std::vector<float> angles;
+    for (int sign:{-1,1})
+    {
+        const float span=sign<0?left:right;
+        const bool wider=sign<0?left>right:right>=left;
+        const int count=std::min((sides+int(wider))/2,int(span/(5*degree)));
+        for (int i=1;i<=count;++i)
+        {
+            const float a=center+sign*span*i/count;
+            if (inside(a)) angles.push_back(a);
+        }
+    }
+
+    // Normalize after clipping the fan. Do not lose a share to empty space.
+    const float side=sides ? sideBudget/sides : 0;
+    const float scale=angles.empty() ? 1.f : energy/(primary+side*angles.size());
+    enqueue(start,center,center,angles.empty()?energy:primary*scale,0);
+    for (float a:angles) enqueue(start,a,a,side*scale,0);
 }
 
 float FractureSolver::remaining() const
@@ -254,8 +360,7 @@ PhysObject::SplitResult FractureSolver::advance(PhysObject& body, bool managed)
     const Tip tip=pending.front();
     auto segment=nextSegment(body);
     pending.pop_front();
-    if (segment.end==tip.start) return {};
-    auto result=body.split(tip.start,segment.end);
+    auto result=segment.end==tip.start ? PhysObject::SplitResult{} : body.split(tip.start,segment.end);
     if (result.status==Status::TooSmall)
     {
         // Retry once at the closest existing vertex within a small local radius.
@@ -282,7 +387,25 @@ PhysObject::SplitResult FractureSolver::advance(PhysObject& body, bool managed)
             result=body.split(tip.start,segment.end);
         }
     }
-    if (result.status!=Status::Cut) return result;
+    if (result.status!=Status::Cut)
+    {
+        // An earlier cut can change the mesh after the fan was planned.
+        // Return a rejected start's unused energy only to this impact's live tips.
+        if (tip.initial && !pending.empty())
+        {
+            const float available=remaining();
+            for (auto& other:pending)
+            {
+                other.energy+=tip.energy*(other.energy/available);
+                if (mat.alpha==0)
+                {
+                    normal=other.normal;
+                    other.length=other.energy/costPerPixel(other.angle);
+                }
+            }
+        }
+        return result;
+    }
     ++cuts;
     if (cuts>=512 || (!managed && !result.detached.empty())) pending.clear();
     else if (segment.event==Event::Crossing || (segment.event==Event::Travel && result.detached.empty()))

@@ -26,12 +26,13 @@ int main(int argc,char** argv)
     if (legacy)
     {
         Game::config.material.normalResistance=0;
+        Game::config.material.fractureAngle=0;
         Game::config.minTriangleArea=.001;
         Game::config.minFragmentArea=0;
         Game::config.minColliderExtent=0;
     }
     Catapulta launcher;
-    launcher.SetPosition({365,520});
+    launcher.AnchorBottomLeft({0,float(Game::window_height)});
     Game::AddWall();
     std::cout << "second,bodies,triangles,edges,steps,pairs,contacts,physics_ms,fracture_ms,render_ms,total_ms,max_frame_ms\n";
     for (int sec=0; sec<48; ++sec)

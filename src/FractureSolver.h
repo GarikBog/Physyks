@@ -30,6 +30,7 @@ private:
         float normal;
         PhysObject* owner=nullptr;
         unsigned crossings=0;
+        bool initial=false;
     };
     enum class Event { Travel, Stop, Crossing };
     struct Segment { Point end; Event event; float sine=0; };
@@ -50,5 +51,6 @@ private:
         return cost*(1+mat.normalResistance*cosine*cosine);
     }
     void enqueue(Point start, float angle, float axis, float energy, unsigned age);
+    void startFan(const PhysObject& body,const Sample& sample,float energy);
     void branch(Point end, const Tip& tip);
 };

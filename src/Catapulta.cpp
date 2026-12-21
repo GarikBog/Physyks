@@ -444,15 +444,15 @@ namespace
 }
 
 Catapulta::Catapulta()
-    : base(PhysObjectsFactory::GetRect(300.f, 75.f, texturedMaterial("base.png"))),
+    : base(PhysObjectsFactory::GetRect(300.f, baseHeight, texturedMaterial("base.png"))),
       bucket{bucketPart(wallThickness, bucketDepth), bucketPart(bucketWidth, wallThickness),
              bucketPart(wallThickness, bucketDepth)},
       loaded(makeProjectile(projectileMaterial)),
       attackPart(PhysObjectsFactory::GetCatapultaAttackPart(texturedMaterial("bucket.png"), radius/2)),
-	pointB(base.pivot() + sf::Vector2f{80.f, -37.5f})
+	pointB(base.pivot() + sf::Vector2f{80.f, -baseHeight / 2.f})
 {
 	chargeButton = std::make_unique<ChargeButton>(this);
-	chargeButton->SetPos(base.pivot() + sf::Vector2f{-350.f, -75.f});
+	chargeButton->SetPos(base.pivot() + sf::Vector2f{buttonOffsetX, -baseHeight});
 	if (chargeButtonTexture.loadFromFile((std::filesystem::path(GAME_CONFIG_PATH).parent_path() / "assets/stone.jpg").string())) {
 		chargeButton->SetTexture(chargeButtonTexture);
 		chargeButton->SetScale({0.025f, 0.025f});
@@ -472,6 +472,13 @@ Catapulta::Catapulta()
 		stepper->launchers.push_back(this);
 	else
 		callback = Stepper{callback, {this}};
+}
+
+void Catapulta::AnchorBottomLeft(sf::Vector2f corner)
+{
+	// The charge button is the leftmost control. The pivot is at the center of the base.
+	constexpr float leftMargin = 15.f;
+	SetPosition({corner.x + leftMargin - buttonOffsetX, corner.y - baseHeight / 2.f});
 }
 
 void Catapulta::SetPosition(sf::Vector2f position)

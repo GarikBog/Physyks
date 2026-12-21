@@ -71,6 +71,7 @@ public:
 
 	// World position of the base pivot.
 	void SetPosition(sf::Vector2f position);
+	void AnchorBottomLeft(sf::Vector2f corner);
 
 	float GetChargeFraction() const;
 	void StartCharging();
@@ -111,6 +112,8 @@ private:
 	sf::Texture chargeButtonTexture;
 	std::unique_ptr<ChargeButton> chargeButton;
 
+	static constexpr float baseHeight = 75.f;
+	static constexpr float buttonOffsetX = -350.f;
 	static constexpr float radius = 500.f;
 	// GetCatapultaAttackPart scales the 420-unit arm to radius / 2.
 	static constexpr float bucketScale = radius / (2.f * 420.f);

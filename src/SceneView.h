@@ -20,6 +20,26 @@ class SceneView
     std::deque<Sample> history;
     double sampleTime=0;
 
+    void drawTriangleCount(sf::RenderWindow& target,std::size_t count) const
+    {
+        const auto size=target.getSize();
+        if (!size.x || !size.y) return;
+
+        // Draw in window pixels, independently of the scene scale and aspect ratio.
+        const auto scene=target.getView();
+        target.setView(sf::View(sf::FloatRect(0,0,float(size.x),float(size.y))));
+        sf::Text text(L"Треугольники  "+std::to_wstring(count),font,16);
+        const auto bounds=text.getLocalBounds();
+        sf::RectangleShape panel({bounds.width+24.f,36.f});
+        const float left=float(size.x)-panel.getSize().x-10.f;
+        panel.setPosition(left,10.f);
+        panel.setFillColor({10,22,34,225});
+        text.setPosition(left+12.f-bounds.left,16.f);
+        target.draw(panel);
+        target.draw(text);
+        target.setView(scene);
+    }
+
     void line(sf::Vector2f a,sf::Vector2f b,sf::Color color)
     {
         lines.emplace_back(a,color);
@@ -103,9 +123,11 @@ public:
             }
         }
         flush();
+        std::size_t triangleCount=0;
         double kinetic=0,potential=0,maxSpeed=0,maxSpin=0;
         for (auto* mesh:Game::GetPhysObjects())
         {
+            if (diagnostics) triangleCount+=mesh->size();
             if (tips)
                 if (auto stroke=DestructionSystem::nextCrack(*mesh))
                     line(stroke->from,stroke->to,{255,108,44});
@@ -181,6 +203,7 @@ public:
             plot(148,"v, m/s",&Sample::speed,{94,223,205});
             plot(186,"spin, rad/s",&Sample::spin,{187,170,254});
         }
+        if (diagnostics && hasFont) drawTriangleCount(target,triangleCount);
         if (!hasFont || !(stats || energy || paused || speed!=1)) return;
         refresh-=real;
         if (refresh<=0)

@@ -4,6 +4,7 @@
 #include <SFML/System/Clock.hpp>
 #include <algorithm>
 #include <fstream>
+#include <optional>
 
 #include "Catapulta.h"
 #include "DestructionSystem.h"
@@ -141,12 +142,21 @@ namespace Game
         std::erase(objects, nullptr);
     }
 
+    // Keep the ground and left edge fixed without moving any physics bodies.
+    static void fitScene(sf::Vector2u size)
+    {
+        if (!size.x || !size.y) return;
+        const float scale = std::max(float(window_width) / size.x, float(window_height) / size.y);
+        const float height = size.y * scale;
+        window->setView(sf::View(sf::FloatRect(0.f, window_height - height, size.x * scale, height)));
+    }
+
     void Initialize()
     {
         ReloadConfig();
         window = std::make_unique<sf::RenderWindow>(
             sf::VideoMode(window_width, window_height), "PhysycsKursovaya - SFML 2.6.2",
-            sf::Style::Titlebar | sf::Style::Close);
+            sf::Style::Default);
         window->setFramerateLimit(60);
     }
 
@@ -197,7 +207,7 @@ namespace Game
 
     PhysObject& AddWall()
     {
-        constexpr float width = 100, height = 340;
+        constexpr float width = 100, height = 1000;
         auto material=config.material;
         if (window && !material.texture)
         {
@@ -225,10 +235,14 @@ namespace Game
 
     void Run()
     {
+        fitScene(window->getSize());
         SceneView view;
-        Catapulta launcher;
-        launcher.SetPosition({ 365,520 });
-        AddWall();
+        std::optional<Catapulta> launcher;
+        const auto createScene = [&] {
+            launcher.emplace().AnchorBottomLeft({0.f, float(window_height)});
+            AddWall();
+        };
+        createScene();
         window->setKeyRepeatEnabled(false);
         sf::Clock tickClock;
         while (window && window->isOpen())
@@ -236,16 +250,20 @@ namespace Game
             sf::Event event{};
             while (window->isOpen() && window->pollEvent(event))
             {
+                if (event.type == sf::Event::Resized)
+                    fitScene({event.size.width, event.size.height});
                 if (event.type==sf::Event::KeyPressed) view.key(event.key.code);
                 if (event.type == sf::Event::KeyPressed && event.key.code == sf::Keyboard::Space)
-                    launcher.StartCharging();
+                    launcher->StartCharging();
                 if (event.type == sf::Event::KeyReleased && event.key.code == sf::Keyboard::Space)
-                    launcher.StartReturn();
+                    launcher->StartReturn();
                 if (event.type == sf::Event::KeyPressed && event.key.code == sf::Keyboard::R)
                 {
+                    // Reinstall the bucket's substep callback in the new world.
+                    launcher.reset();
                     ClearPhysObjects();
                     physics=Physics::World{};
-                    AddWall();
+                    createScene();
                 }
                 handleEvent(event);
             }

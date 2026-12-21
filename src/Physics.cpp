@@ -315,10 +315,8 @@ namespace Physics
                 return a.inverseMass()+b.inverseMass()+x*x*a.inverseInertia()+y*y*b.inverseInertia();
             };
             auto apply = [&](Vec j) {
-                double before = a.kinetic()+b.kinetic();
                 a.impulse(-j,p);
                 b.impulse(j,p);
-                return before-a.kinetic()-b.kinetic();
             };
             double vn = dot(relative(),n);
             if (vn < 0)
@@ -326,13 +324,19 @@ namespace Physics
                 constexpr double bounceThreshold = .2;
                 double e = first && vn < -bounceThreshold ? std::min(a.restitution,b.restitution) : 0;
                 double j = -(1+e)*vn/effective(n);
-                const double loss = apply(n*j);
+                // Dissipation depends on closing speed. The work done by a
+                // driven surface (e.g. the bucket) can increase world kinetic energy.
+                apply(n*j);
+                const double loss = -.5*j*vn*(1-e);
                 world.impactLoss += loss;
                 if (first && vn < -bounceThreshold && loss > 0)
                     world.impacts.push_back({a.id,b.id,p,n,loss,j,a.position,b.position,a.angle,b.angle});
                 Vec t = perp(n);
                 double limit = std::sqrt(a.friction*b.friction)*j;
-                world.frictionLoss += apply(t*std::clamp(-dot(relative(),t)/effective(t),-limit,limit));
+                const double vt=dot(relative(),t), inverseMass=effective(t);
+                const double jt=std::clamp(-vt/inverseMass,-limit,limit);
+                apply(t*jt);
+                world.frictionLoss -= jt*(vt+.5*jt*inverseMass);
             }
             if (first)
             {

@@ -14,7 +14,7 @@ int main(int argc,char** argv)
         Game::window->setVisible(false);
         SceneView view;
         Catapulta group;
-        group.SetPosition({365,520});
+        group.AnchorBottomLeft({0,float(Game::window_height)});
         Game::AddWall();
         group.StartCharging();
         for (int i=0;i<60;++i) Game::Tick(1.f/60);
@@ -33,7 +33,7 @@ int main(int argc,char** argv)
         Game::window->clear({61,83,105});
         view.draw(*Game::window,1.f/60,1.f/60);
         sf::Texture frame;
-        if (!frame.create(800,600)) return 14;
+        if (!frame.create(Game::window_width,Game::window_height)) return 14;
         frame.update(*Game::window);
         if (!frame.copyToImage().saveToFile("scene.png")) return 15;
         Game::End();
@@ -56,14 +56,41 @@ int main(int argc,char** argv)
         if (Game::GetPhysObjects().size()!=1 || Game::GetPhysObjects().front()!=&external) return 10;
     }
     if (!Game::GetPhysObjects().empty()) return 11;
+    // Send an actual sphere at the upper left vertex and just below it.
+    // Isolate normal impact energy from drag, gravity and launch timing.
+    const auto saved=Game::config;
+    auto& material=Game::config.material;
+    material.hardness=0;
+    material.alpha=90;
+    material.strength=.95f;
+    material.normalResistance=2.5f;
+    material.fractureAngle=65;
+    material.centralEnergyShare=.3f;
+    material.toughness=0;
+    for (double offset:{0.,.1,1.})
+    {
+        Game::physics.gravity=Game::physics.airDensity=0;
+        auto& wall=Game::AddWall();
+        const auto& box=*wall.body;
+        const Physics::Vec corner=box.position+Physics::Vec{-box.half.x,box.half.y};
+        const auto n=offset==0 ? Physics::Vec{1,-1}/std::sqrt(2.) : Physics::Vec{1,0};
+        const auto point=corner-Physics::Vec{0,offset/Physics::scale};
+        Game::SpawnProjectile(sf::Vector2f(point-n*(Game::projectileRadius+.02)),
+                              sf::Vector2f(n*10.));
+        Game::Tick(1.f/60);
+        if (Game::physics.impacts.empty() || wall.size()<=2) return 17;
+        Game::End();
+    }
+    Game::config=saved;
     for (int fps : {30,60,120,144})
     {
         Catapulta launcher;
-        launcher.SetPosition({365,520});
+        launcher.AnchorBottomLeft({0,float(Game::window_height)});
         auto& wall = Game::AddWall();
         if (!wall.destructible || wall.destructible->Hit({}, {}, 1)) return 2;
         launcher.StartCharging();
         for (int i=0; i<fps; ++i) Game::Tick(1.f/fps);
+        auto* shot = launcher.LoadedProjectile();
         launcher.StartReturn();
         for (int i=0; i<3*fps; ++i) Game::Tick(1.f/fps);
         const auto& objects = Game::SpawnedObjects();
@@ -71,7 +98,9 @@ int main(int argc,char** argv)
             [](const auto& obj){ return obj->destructible.has_value(); });
         std::cout << "Pieces " << pieces << ", faces " << wall.size()
                   << ", impact loss " << Game::physics.impactLoss << std::endl;
-        if (pieces<2 || objects.size()!=std::size_t(pieces)+1) return 3;
+        const auto& meshes=Game::GetPhysObjects();
+        if (pieces<2 || std::find(meshes.begin(),meshes.end(),shot)==meshes.end() ||
+            !launcher.LoadedProjectile() || launcher.LoadedProjectile()==shot) return 3;
         double mass = 0;
         bool free = false;
         for (const auto& mesh : Game::SpawnedObjects())
@@ -82,13 +111,16 @@ int main(int argc,char** argv)
             free |= !mesh->body->fixed;
         }
         if (!free || std::abs(mass-800)>1e-5) return 5;
+        auto* secondShot=launcher.LoadedProjectile();
         const double previousLoss=Game::physics.impactLoss;
         launcher.StartCharging();
         for (int i=0; i<fps; ++i) Game::Tick(1.f/fps);
         launcher.StartReturn();
         for (int i=0; i<3*fps; ++i) Game::Tick(1.f/fps);
         if (!(Game::physics.impactLoss>previousLoss)) return 16;
-        if (objects.size()<3 || Game::physics.time<7.9) return 13;
+        if (objects.size()<std::size_t(pieces) || Game::physics.time<7.9 ||
+            std::find(meshes.begin(),meshes.end(),secondShot)==meshes.end() ||
+            !launcher.LoadedProjectile() || launcher.LoadedProjectile()==secondShot) return 13;
         Game::End();
         if (!Game::SpawnedObjects().empty() || Game::physics.time!=0 || Game::physics.impactLoss!=0) return 12;
     }

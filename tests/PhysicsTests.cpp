@@ -32,6 +32,19 @@ int main()
         if (e == 1 ? std::abs(finalEnergy-energy) > 1e-6 : finalEnergy >= energy) return 3;
     }
 
+    {
+        World driven;
+        driven.gravity=driven.airDensity=0;
+        auto bucket=Body::box({0,1},{2,1},1);
+        bucket.fixed=true;
+        bucket.velocity.y=2;
+        bucket.restitution=0;
+        auto round=Body::sphere({0,1.74},.25,1000);
+        driven.advance({&round,&bucket},driven.step);
+        if (std::abs(round.velocity.y-2)>1e-6 ||
+            std::abs(driven.impactLoss-2*round.mass)>1e-6) return 27;
+    }
+
     Body wall = Body::box({2,2},{.05,2},100);
     wall.fixed = true;
     wall.angle = .1;

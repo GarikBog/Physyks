@@ -33,7 +33,7 @@ private:
     //physics
 
 	inline static const float SpringBaseLength = 50.f;
-	inline static const float SpringStiffness = 2.5f;
+	inline static const float SpringStiffness = 10.5f;
 };
 
 #endif // !SPRING

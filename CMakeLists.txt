@@ -34,7 +34,7 @@ function(configure_target target)
 endfunction()
 
 add_library(game_core STATIC
-    src/Game.h src/Game.cpp
+    src/Game.h src/Game.cpp src/SceneView.h src/SimulationStats.h src/SpatialGrid.h src/ColliderBVH.h
     src/Physics.h src/Physics.cpp
     src/Catapulta.h src/Catapulta.cpp
     src/Spring.h src/Spring.cpp

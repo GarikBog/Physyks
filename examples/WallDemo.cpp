@@ -44,7 +44,8 @@ namespace
         void restart()
         {
             reset();
-            destruction.clear();
+            destruction.cancel();
+            Game::ClearPhysObjects();
             contact.reset();
             const float x=sideView ? SideScene::left : 100.f;
             const float y=sideView ? SideScene::top : 100.f;
@@ -56,7 +57,7 @@ namespace
             const sf::Vertex d({x,bottom}, Point{0,bottom-y});
             if (sideView) scene.finishWall(preset==2);
             std::vector<Triangle::Vertices> mesh{{a,b,c}, {a,c,d}};
-            destruction.add(std::make_unique<PhysObject>(mesh, Triangle::Texture{}, material()), bottom);
+            Game::SpawnPhysObject(std::make_unique<PhysObject>(mesh, Triangle::Texture{}, material())).destructible.emplace().baseY = bottom;
             updateTitle();
         }
 
@@ -105,7 +106,7 @@ namespace
         unsigned impactIndex=0;
         Tool tool = Tool::Idle;
         std::vector<Point> points;
-        const std::vector<std::unique_ptr<PhysObject>>& pieces=destruction.pieces();
+        const std::vector<std::unique_ptr<PhysObject>>& pieces=Game::SpawnedObjects();
 
         void reset(Tool next = Tool::Idle)
         {
@@ -276,8 +277,8 @@ namespace
             if (!Triangle::valid(face))
                 return updateTitle("Too small - retry B");
 
-            destruction.add(std::make_unique<PhysObject>(std::vector<Triangle::Vertices>{face},
-                                                         Triangle::Texture{}, material()));
+            Game::SpawnPhysObject(std::make_unique<PhysObject>(std::vector<Triangle::Vertices>{face},
+                                                         Triangle::Texture{}, material())).destructible.emplace();
             reset();
             updateTitle();
         }

@@ -324,9 +324,26 @@ namespace
         Material m;
         m.alpha=0;
         auto addWall=[&]() -> PhysObject& {
-            return scene.add(std::make_unique<PhysObject>(
-                std::vector<Triangle::Vertices>{first,second},Triangle::Texture{},m),100.f);
+            auto& object = Game::SpawnPhysObject(std::make_unique<PhysObject>(
+                std::vector<Triangle::Vertices>{first,second},Triangle::Texture{},m));
+            object.destructible.emplace().baseY = 100.f;
+            return object;
         };
+        {
+            auto directional=m;
+            directional.normalResistance=3;
+            PhysObject mesh({first,second},{},directional);
+            FractureSolver model;
+            const FractureSolver::Sample one{{0,50},{1,0},1};
+            model.beginContact(mesh,{&one,1},40,42);
+            auto ray=model.preview(mesh);
+            check(ray && std::abs(ray->to.x-40/(4*(.32+.55*m.strength)))<.001,
+                  "normal energy cost");
+            directional.alpha=20;
+            PhysObject fan({first,second},{},directional);
+            model.beginContact(fan,{&one,1},300,42);
+            check(std::abs(model.remaining()-300)<.001,"fan energy");
+        }
         auto& wall=addWall();
         const FractureSolver::Sample hits[]={
             {{0,75},{1,0},1}, {{0,25},{1,0},1}, {{0,88},{1,0},1}
@@ -336,14 +353,14 @@ namespace
         check(scene.count()==0,"destruction advanced too early");
         Game::Tick(0.013f);
         check(scene.count()==1,"automatic destruction tick");
-        check(scene.pieces().size()==2 && scene.active(),"lost pending cracks");
-        check(!scene.anchored(wall) && scene.anchored(*scene.pieces()[1]),"large top must be free");
+        check(Game::SpawnedObjects().size()==2 && scene.active(),"lost pending cracks");
+        check(!scene.anchored(wall) && scene.anchored(*Game::SpawnedObjects()[1]),"large top must be free");
         scene.step();
         scene.step();
-        check(scene.pieces().size()==4 && !scene.active(),"route cracks to both pieces");
+        check(Game::SpawnedObjects().size()==4 && !scene.active(),"route cracks to both pieces");
         double total=0;
         int fixed=0;
-        for (const auto& part:scene.pieces())
+        for (const auto& part:Game::SpawnedObjects())
         {
             total+=validate(*part);
             if (scene.anchored(*part))
@@ -353,11 +370,19 @@ namespace
             }
         }
         check(fixed==1 && std::abs(total-10000)<0.01,"base or area lost");
-        scene.clear();
+        Game::ClearPhysObjects();
         addWall();
         scene.cut({50,-1},{50,101});
-        check(scene.pieces().size()==2 && scene.anchored(*scene.pieces()[0]) &&
-              scene.anchored(*scene.pieces()[1]),"both halves rest on foundation");
+        check(Game::SpawnedObjects().size()==2 && scene.anchored(*Game::SpawnedObjects()[0]) &&
+              scene.anchored(*Game::SpawnedObjects()[1]),"both halves rest on foundation");
+        Game::ClearPhysObjects();
+        auto& repeat=addWall();
+        repeat.destructible->Hit({0,75},{1,0},300);
+        repeat.destructible->Hit({0,88},{1,0},300);
+        Game::Tick(.02f);
+        Game::Tick(.02f);
+        check(Game::SpawnedObjects().size()==3,"second hit follows detached fragment");
+        Game::ClearPhysObjects();
     }
 
     void ballContact()
@@ -427,8 +452,55 @@ namespace
             check(body.split({40,10},{40,70}).status==Status::Cut,"old crack");
             solver.begin(body,{{5,35},{1,0},100},m,42);
             check(solver.preview(body)->to==Point(40,35),"old crack endpoint");
-            check(solver.step(body).status==Status::Cut && !solver.active(),"old crack stop");
+            check(solver.step(body).status==Status::Cut && solver.active(),"cross existing crack");
+            check(solver.preview(body)->from==Point(40,35) && solver.preview(body)->to.x>40 &&
+                  solver.remaining()>0 && solver.remaining()<100,"one crossing with loss");
+            check(solver.step(body).status==Status::Cut && !solver.active(),"continue to outer edge");
             validate(body);
+        }
+        {
+            PhysObject body({first,second});
+            check(body.split({40,10},{40,70}).status==Status::Cut,"seed crack");
+            solver.begin(body,{{40,25},{0,1},100},m,42);
+            check(solver.step(body).status!=Status::Cut && !solver.active(),"no overlapping cut");
+            solver.begin(body,{{5,35},{1,0},30},m,42);
+            check(solver.step(body).status==Status::Cut && !solver.active(),"weak crossing stops");
+            validate(body);
+        }
+        {
+            PhysObject body({first,second});
+            const auto saved=Game::config;
+            auto& cfg=Game::config;
+            check(body.split({40,10},{40,80}).status==Status::Cut,"diagonal target");
+            solver.begin(body,{{20,20},{1,1},100},m,42);
+            check(solver.step(body).status==Status::Cut && solver.active(),"diagonal crossing");
+            const float distance=std::hypot(20.f,20.f);
+            const float expected=((100-distance*(.32f+.55f*m.strength))*
+                std::pow(m.retention,distance/64)-cfg.crossingEnergyCost)*
+                (cfg.crossingMinTransmission+cfg.crossingMaxTransmission)*.5f;
+            check(std::abs(solver.remaining()-expected)<.001f,"single angular loss at shared vertex");
+            cfg.allowCrackCrossing=false;
+            solver.begin(body,{{5,60},{1,0},100},m,42);
+            check(solver.step(body).status==Status::Cut && !solver.active(),"crossings disabled");
+            Game::config=saved;
+        }
+        {
+            PhysObject body({first,second});
+            check(body.split({40,10},{40,80}).status==Status::Cut,"branch target");
+            const auto saved=Game::config;
+            Game::config.crossingBranchChance=1;
+            auto brittle=m;
+            brittle.alpha=45;
+            brittle.strength=1; // One incident ray, no initial radial fan.
+            solver.begin(body,{{35,55},{1,0},300},brittle,42);
+            check(solver.step(body).status==Status::Cut && solver.active(),"branch crossing");
+            const auto ray=solver.preview(body).value();
+            check(ray.to.x>40 && ray.to.y!=ray.from.y && solver.remaining()<300,"forward deflection");
+            const float before=solver.remaining();
+            (void)solver.step(body);
+            check(solver.active() && solver.preview(body)->from==ray.from &&
+                  solver.remaining()<before,"second branch shares energy");
+            Game::config=saved;
         }
         {
             PhysObject body({first,second});
@@ -694,16 +766,19 @@ namespace
               Game::config.seed==21, "material settings");
         std::ofstream(file) << "minTriangleArea=1\nretention=2\n";
         check(!Game::LoadConfig(file) && Game::config.material.retention==0.5f,"invalid retention");
-        std::ofstream(file) << "minTriangleArea = 50 # test\nhardness = 0.25\n";
-        check(Game::LoadConfig(file) && Game::config.minTriangleArea == 50, "config load");
+        std::ofstream(file) << "minTriangleArea = 10\n";
+        check(!Game::LoadConfig(file) && Game::config.minTriangleArea==1, "unsafe projectile rejected");
+        std::ofstream(file) << "minTriangleArea = 5 # test\nhardness = 0.25\n";
+        check(Game::LoadConfig(file) && Game::config.minTriangleArea == 5, "config load");
         check(Game::config.material.hardness == 0.25f, "material config");
         check(Game::config.CatapultaChargeSpeed == 1.f, "default charge speed");
-        std::ofstream(file) << "minTriangleArea = 50\nCatapultaChargeSpeed = 0.5\n";
+        std::ofstream(file) << "minTriangleArea = 5\nCatapultaChargeSpeed = 0.5\n";
         check(Game::LoadConfig(file) && Game::config.CatapultaChargeSpeed == 0.5f, "charge speed");
-        std::ofstream(file) << "minTriangleArea = 50\nCatapultaChargeSpeed = -1\n";
+        std::ofstream(file) << "minTriangleArea = 5\nCatapultaChargeSpeed = -1\n";
         check(!Game::LoadConfig(file) && Game::config.CatapultaChargeSpeed == 0.5f, "invalid charge speed");
         std::ofstream(file) << "minTriangleArea = -1\n";
-        check(!Game::LoadConfig(file) && Game::config.minTriangleArea == 50, "invalid config");
+        check(!Game::LoadConfig(file) && Game::config.minTriangleArea == 5, "invalid config");
+        Game::config.minTriangleArea=50; // isolate the equality boundary in Triangle::valid
         bool rejected = false;
         try { Triangle tiny({0,0}, {10,0}, {0,10}); }
         catch (const std::invalid_argument&) { rejected = true; }

@@ -234,8 +234,13 @@ std::vector<PhysObject::Stroke> PhysObject::clippedStroke(Point start, Point end
 void PhysObject::Tick(float)
 {
     if (!body) return;
-    setPosition(Physics::screen(body->position));
-    setRotation(-body->angle * 180 / std::numbers::pi);
+    const auto pos=Physics::screen(body->position);
+    double angle=std::fmod(-body->angle*180/std::numbers::pi,360.);
+    if (angle<0) angle+=360.;
+    if (pos==pivot_ && angle==rotation_) return;
+    checkPoint(pos);
+    pivot_=pos;
+    setRotation(angle);
 }
 
 // A local gesture starts inside one face. Outside entry uses the normal mesh cut.
@@ -262,6 +267,14 @@ PhysObject::Plan PhysObject::planCut(Point from, Point to, bool local) const
         bool hasCutEdge = false;
         for (const auto& child : children)
         {
+            if (children.size()>1 && destructible && Game::config.minTriangleAltitude>0)
+            {
+                const double twiceArea=2*Triangle::area(child);
+                for (Index e=0;e<3;++e)
+                    if (twiceArea<Game::config.minTriangleAltitude*
+                        distance(child[e].position,child[(e+1)%3].position))
+                        return {Status::TooSmall,{},{}};
+            }
             Face face{child, children.size() == 1 ? i : noIndex};
             for (Index e = 0; e < 3; ++e)
             {
@@ -330,6 +343,23 @@ PhysObject::SplitResult PhysObject::apply(Plan plan)
         for (auto i : group) sum += Triangle::area(faces[i].vertices);
         return sum;
     };
+    // Reject the complete cut before moving faces. No mass disappears.
+    if (body && destructible && groups.size()>1)
+    {
+        for (const auto& group:groups)
+        {
+            auto lo=faces[group.front()].vertices[0].position, hi=lo;
+            for (auto i:group) for (const auto& vertex:faces[i].vertices)
+            {
+                const auto p=vertex.position;
+                lo.x=std::min(lo.x,p.x); lo.y=std::min(lo.y,p.y);
+                hi.x=std::max(hi.x,p.x); hi.y=std::max(hi.y,p.y);
+            }
+            if (area(group)<Game::config.minFragmentArea ||
+                std::min(hi.x-lo.x,hi.y-lo.y)<Game::config.minColliderExtent)
+                return {Status::TooSmall,{}};
+        }
+    }
     std::iter_swap(groups.begin(), std::ranges::max_element(groups, {}, area));
 
     // Build the new bodies before taking ownership of any existing triangles.

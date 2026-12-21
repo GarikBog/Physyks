@@ -10,6 +10,10 @@ class FractureSolver
 public:
     using Point = PhysObject::Point;
     static constexpr double unitsPerJoule=.08;
+    static float minimumEnergy(const FractureMaterial& material)
+    {
+        return 4.f+30.f*material.hardness;
+    }
     struct Impact { Point origin; Point direction; float energy; };
     void begin(const PhysObject& body, Impact impact, FractureMaterial material, unsigned seed);
     struct Sample { Point position, direction; float weight; };
@@ -39,7 +43,7 @@ private:
     std::deque<Tip> pending;
     std::mt19937 rng;
     std::size_t cuts=0;
-    float threshold() const { return 4.f+30.f*mat.hardness; }
+    float threshold() const { return minimumEnergy(mat); }
     Segment nextSegment(const PhysObject& body) const;
     Segment trace(const PhysObject& body, Point start, Point end) const;
     float normal=0;

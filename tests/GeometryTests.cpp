@@ -486,6 +486,12 @@ namespace
         check(weak>0 && length(67.632f)>=weak,"stronger corner impact lost its main crack");
 
         auto wall=PhysObjectsFactory::GetRect(100,1000,m);
+        const FractureSolver::Sample nearEdge[] = {{{-50.1f,10},{1,0},1}};
+        solver.beginContact(wall,nearEdge,150,42);
+        check(solver.active() && solver.preview(wall)->from==Point(-50,10),"lost near-edge contact");
+        const FractureSolver::Sample away[] = {{{-50.1f,10},{-1,0},1},{{-51,10},{1,0},1}};
+        solver.beginContact(wall,away,150,42);
+        check(!solver.active(),"false exterior contact");
         const FractureSolver::Sample patch[]={{{-50,0},{1,0},1},{{-55,-502},{1,0},2}};
         solver.beginContact(wall,patch,150,42);
         check(std::abs(solver.remaining()-150)<.001f,"invalid patch consumed energy");

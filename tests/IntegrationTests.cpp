@@ -15,7 +15,7 @@ int main(int argc,char** argv)
         SceneView view;
         Catapulta group;
         group.AnchorBottomLeft({0,float(Game::window_height)});
-        Game::AddWall();
+        Game::AddBuildings();
         group.StartCharging();
         for (int i=0;i<60;++i) Game::Tick(1.f/60);
         group.StartReturn();
@@ -56,7 +56,50 @@ int main(int argc,char** argv)
         if (Game::GetPhysObjects().size()!=1 || Game::GetPhysObjects().front()!=&external) return 10;
     }
     if (!Game::GetPhysObjects().empty()) return 11;
-    // Send an actual sphere at the upper left vertex and just below it.
+    // Check both aim ranges, with an idle interval to detect spontaneous collapse.
+    for (int charge:{12,60})
+    {
+        Catapulta launcher;
+        launcher.AnchorBottomLeft({0,float(Game::window_height)});
+        Game::AddBuildings();
+        const auto& blocks=Game::SpawnedObjects();
+        double mass=0;
+        std::vector<Physics::Vec> initial;
+        for (auto& block:blocks)
+        {
+            mass+=block->body->mass;
+            initial.push_back(block->body->position);
+        }
+        for (int i=0;i<180;++i) Game::Tick(1.f/60);
+        if (blocks.size()!=initial.size()) return 18;
+        for (std::size_t i=0;i<blocks.size();++i)
+        {
+            const auto d=blocks[i]->body->position-initial[i];
+            if (std::hypot(d.x,d.y)>.05 || blocks[i]->size()!=2)
+            {
+                std::cerr<<"Unstable block "<<i<<" displacement "<<d.x<<", "<<d.y<<" m\n";
+                return 19;
+            }
+        }
+        launcher.StartCharging();
+        for (int i=0;i<charge;++i) Game::Tick(1.f/60);
+        launcher.StartReturn();
+        for (int i=0;i<180;++i) Game::Tick(1.f/60);
+        bool damaged=false;
+        for (std::size_t i=0;i<blocks.size();++i)
+        {
+            mass-=blocks[i]->body->mass;
+            if (i<initial.size() && (initial[i].x*Physics::scale<720)==(charge==12))
+                damaged |= blocks[i]->size()>2;
+        }
+        if (!damaged || std::abs(mass)>1e-4)
+        {
+            std::cerr<<"Charge "<<charge<<" damage "<<damaged<<" mass residual "<<mass<<"\n";
+            return 20;
+        }
+        Game::End();
+    }
+    // Fire at the corners, near the diagonal and along the wall.
     // Isolate normal impact energy from drag, gravity and launch timing.
     const auto saved=Game::config;
     auto& material=Game::config.material;
@@ -67,7 +110,7 @@ int main(int argc,char** argv)
     material.fractureAngle=65;
     material.centralEnergyShare=.3f;
     material.toughness=0;
-    for (double offset:{0.,.1,1.})
+    for (double offset:{0.,.1,1.,5.,6.,8.,10.,12.,16.,25.,50.,100.,250.,500.,995.,999.})
     {
         Game::physics.gravity=Game::physics.airDensity=0;
         auto& wall=Game::AddWall();
@@ -78,7 +121,7 @@ int main(int argc,char** argv)
         Game::SpawnProjectile(sf::Vector2f(point-n*(Game::projectileRadius+.02)),
                               sf::Vector2f(n*10.));
         Game::Tick(1.f/60);
-        if (Game::physics.impacts.empty() || wall.size()<=2) return 17;
+        if (Game::physics.impacts.empty() || wall.size()<=2) { std::cerr<<"miss "<<offset<<"\n"; return 17; }
         Game::End();
     }
     Game::config=saved;

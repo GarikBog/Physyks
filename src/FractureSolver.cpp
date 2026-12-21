@@ -99,6 +99,14 @@ void FractureSolver::beginContact(const PhysObject& body, std::span<const Sample
         if (!(sample.weight>0) || !std::isfinite(sample.weight)) return;
         const float length=norm(sample.direction);
         if (!std::isfinite(length) || length<=0 || !std::isfinite(norm(sample.position))) continue;
+        // A contact manifold can lie slightly outside one participant.
+        // Recover only a nearby entry in the incoming direction.
+        if (!body.hitTest(sample.position))
+        {
+            const Point end=sample.position+sample.direction*(.5f/length);
+            const auto spans=body.clippedStroke(sample.position,end);
+            if (!spans.empty()) sample.position=spans.front().from;
+        }
         const auto snapped=contactOrigin(body,sample.position);
         // Straight cuts cannot turn away from a boundary after snapping.
         if ((mat.alpha>0 && mat.fractureAngle>0) ||

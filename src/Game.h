@@ -44,6 +44,7 @@ namespace Game
     bool DestroyPhysObject(PhysObject& mesh);
     void ClearPhysObjects();
     PhysObject& AddWall();
+    void AddBuildings();
     void Initialize();
     void Run();
     void End();

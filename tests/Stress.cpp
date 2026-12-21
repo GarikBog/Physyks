@@ -6,9 +6,13 @@
 int main(int argc,char** argv)
 {
     if (!Game::ReloadConfig()) return 1;
-    bool legacy=false,render=false,debug=false;
+    int seconds=48;
+    bool buildings=false,full=false,legacy=false,render=false,debug=false;
     for (int arg=1;arg<argc;++arg)
     {
+        if (std::string(argv[arg])=="--long") seconds=180;
+        buildings |= std::string(argv[arg])=="--buildings";
+        full |= std::string(argv[arg])=="--full";
         debug |= std::string(argv[arg])=="--debug";
         legacy |= std::string(argv[arg])=="--legacy";
         render |= std::string(argv[arg])=="--render";
@@ -33,9 +37,9 @@ int main(int argc,char** argv)
     }
     Catapulta launcher;
     launcher.AnchorBottomLeft({0,float(Game::window_height)});
-    Game::AddWall();
+    if (buildings) Game::AddBuildings(); else Game::AddWall();
     std::cout << "second,bodies,triangles,edges,steps,pairs,contacts,physics_ms,fracture_ms,render_ms,total_ms,max_frame_ms\n";
-    for (int sec=0; sec<48; ++sec)
+    for (int sec=0; sec<seconds; ++sec)
     {
         if (sec%4==0) launcher.StartCharging();
         SimulationStats sum;
@@ -44,7 +48,7 @@ int main(int argc,char** argv)
         for (int i=0;i<60;++i)
         {
             const auto frame=SimulationStats::Clock::now();
-            if (sec%4==0 && i==54-(sec/4%6)*6) launcher.StartReturn();
+            if (sec%4==0 && i==(full?59:buildings?54-(sec/4%6)*9:54-(sec/4%6)*6)) launcher.StartReturn();
             Game::Tick(1.f/60);
             if (view)
             {

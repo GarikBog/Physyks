@@ -127,8 +127,11 @@ namespace Game
                 constexpr double unitsPerJoule = FractureSolver::unitsPerJoule;
                 const double share=hit.loss/targets;
                 const double motion=mesh->body->fixed ? .08*share : 0;
+                // Do not queue subthreshold taps ahead of real impacts.
+                const float energy=float((share-motion)*unitsPerJoule);
+                if (energy<FractureSolver::minimumEnergy(mesh->material())) continue;
                 mesh->destructible->contact(Physics::screen(hit.point),
-                    {float(n.x),float(-n.y)},float((share-motion)*unitsPerJoule),
+                    {float(n.x),float(-n.y)},energy,
                     Physics::screen(id==hit.b?hit.centerB:hit.centerA),
                     id==hit.b?hit.angleB:hit.angleA,hit.impulse/targets,motion);
             }
@@ -233,6 +236,59 @@ namespace Game
         return SpawnPhysObject(std::move(wall));
     }
 
+    void AddBuildings()
+    {
+        // Demonstration presets. Mass uses the projected area and sheet density.
+        enum Kind { Wood, Stone, Glass };
+        auto block=[](Kind kind,int x,int bottom,int w,int h) {
+            auto material=config.material;
+            const bool wood=kind==Wood, glass=kind==Glass;
+            material.strength*=wood?.60f:glass?.32f:1.f;
+            material.hardness=glass?.14f:material.hardness;
+            material.retention*=wood?.87f:glass?1.f:.94f;
+            if (window)
+            {
+                sf::Image image;
+                image.create(w,h);
+                std::mt19937 noise(config.seed+x);
+                const sf::Color color=wood?sf::Color(201,131,64):
+                    glass?sf::Color(94,192,211):sf::Color(156,165,179);
+                for (int j=0;j<h;++j)
+                    for (int i=0;i<w;++i)
+                    {
+                        int d=wood?int(9*std::sin((w>h?j:i)*1.8)+noise()%8):
+                            glass?((i+j)%82<11?22:0):int(noise()%21)-10;
+                        if (i<3 || j<3) d=38;
+                        if (i>=w-3 || j>=h-3) d=-32;
+                        image.setPixel(i,j,sf::Color(sf::Uint8(color.r+d),sf::Uint8(color.g+d),sf::Uint8(color.b+d)));
+                    }
+                auto texture=std::make_shared<sf::Texture>();
+                if (texture->loadFromImage(image)) material.texture=texture;
+            }
+            auto& mesh=SpawnPhysObject(PhysObjectsFactory::GetRect(float(w),float(h),material));
+            const double scale=Physics::scale;
+            const double density=wood?650.:glass?2500.:2300.;
+            mesh.body=Physics::Body::box({x/scale,(bottom+.5*h)/scale},
+                {w/scale,h/scale},density*material.thickness*w*h/(scale*scale));
+            mesh.body->fixed=bottom==0;
+            mesh.body->restitution=.08;
+            mesh.body->friction=.7;
+            auto& component=mesh.destructible.emplace();
+            if (!bottom) component.baseY=float(window_height);
+            mesh.Tick(0);
+        };
+        block(Wood,550,0,44,270);
+        block(Wood,658,0,44,270);
+        block(Stone,604,270,176,38);
+        block(Glass,604,308,76,84);
+        block(Stone,778,0,56,460);
+        block(Stone,942,0,56,460);
+        block(Wood,860,460,244,44);
+        block(Glass,810,504,48,150);
+        block(Glass,910,504,48,150);
+        block(Wood,860,654,164,34);
+    }
+
     void Run()
     {
         fitScene(window->getSize());
@@ -240,7 +296,7 @@ namespace Game
         std::optional<Catapulta> launcher;
         const auto createScene = [&] {
             launcher.emplace().AnchorBottomLeft({0.f, float(window_height)});
-            AddWall();
+            AddBuildings();
         };
         createScene();
         window->setKeyRepeatEnabled(false);
@@ -278,6 +334,7 @@ namespace Game
             const double previousRender=physics.stats.renderMs;
             if (dt>0) Tick(dt);
             physics.stats.renderMs=previousRender;
+            physics.stats.fps = TimeDelta>0 ? 1./TimeDelta : 0;
             physics.stats.dropped=view.paused?0:std::max(0.f,TimeDelta*view.speed-budget);
             if (!window || !window->isOpen()) break;
 
@@ -288,7 +345,6 @@ namespace Game
             for (auto* object : clickable_objects) object->Hover(cursor);
             if (diagnostics) physics.draw(*window,bodies());
             physics.stats.renderMs = SimulationStats::ms(render);
-            physics.stats.fps = TimeDelta>0 ? 1./TimeDelta : 0;
             window->display();
         }
         End();

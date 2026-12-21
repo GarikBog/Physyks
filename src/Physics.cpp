@@ -124,6 +124,9 @@ namespace Physics
             std::vector<Candidate> candidates;
             auto probe=[&](const Boundary& from,const Body& into,double sign)
             {
+                // Reject whole edges outside the other body's world bounds
+                // before parity, nearest-point and edge intersection queries.
+                const auto bounds=sweptBounds(into,0);
                 auto test=[&](Vec p)
                 {
                     const auto r=nearest(p,into,true);
@@ -137,6 +140,8 @@ namespace Physics
                 std::vector<double> cuts;
                 for (auto [u,v] : from)
                 {
+                    if (std::max(u.x,v.x)<bounds.lo.x || std::min(u.x,v.x)>bounds.hi.x ||
+                        std::max(u.y,v.y)<bounds.lo.y || std::min(u.y,v.y)>bounds.hi.y) continue;
                     test(u);
                     test(v);
                     test((u+v)*.5);
@@ -261,6 +266,17 @@ namespace Physics
             double lo = std::max(dot(a.position,t)-extent(a,t),dot(b.position,t)-extent(b,t));
             double hi = std::min(dot(a.position,t)+extent(a,t),dot(b.position,t)+extent(b,t));
             auto face = [n](Vec x) { return std::abs(dot(n,x)) < 1e-8 || std::abs(cross(n,x)) < 1e-8; };
+            // A flat support needs two points to resist rocking. Only use
+            // the far end if its gap fits within the penetration tolerance.
+            const double alignment=std::min(std::abs(cross(axis(a),axis(b))),
+                                            std::abs(dot(axis(a),axis(b))));
+            if (hi-lo>1e-6 && alignment*(hi-lo)<=std::min(.0001,depth+1e-8))
+            {
+                const Vec center=n*dot((pa+pb)/2.,n);
+                hits.push_back({a,b,n,center+t*lo,depth});
+                hits.push_back({a,b,n,center+t*hi,0});
+                return;
+            }
             double along = !face(axis(a)) ? dot(pa,t) : !face(axis(b)) ? dot(pb,t) : (lo+hi)/2;
             Vec p = n*dot((pa+pb)/2.,n) + t*std::clamp(along,lo,std::max(lo,hi));
             hits.push_back({a,b,n,p,depth});
@@ -270,7 +286,14 @@ namespace Physics
         // Straight sides and corner arcs are checked separately to avoid false corner hits.
         double sweep(const Body& a, const Body& b, double end, Vec& normal)
         {
-            if (!b.contour.empty()) return sweepBoundary(a,b,end,normal);
+            if (!b.contour.empty())
+            {
+                // CCD visits every static obstacle, including distant rubble.
+                const auto path=sweptBounds(a,end), box=sweptBounds(b,0);
+                if (path.hi.x<box.lo.x || path.lo.x>box.hi.x ||
+                    path.hi.y<box.lo.y || path.lo.y>box.hi.y) return end;
+                return sweepBoundary(a,b,end,normal);
+            }
             Vec x = axis(b), y = perp(x), d = a.position-b.position;
             auto side = [&](Vec n, Vec t, double half, double width) {
                 double speed = dot(a.velocity,n);

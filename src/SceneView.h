@@ -177,7 +177,7 @@ public:
         if (energy && hasFont)
         {
             sf::RectangleShape bg({277,117});
-            bg.setPosition(5,107);
+            bg.setPosition(5,130);
             bg.setFillColor({10,22,34,222});
             target.draw(bg);
             auto plot=[&](float y,const char* name,auto member,sf::Color color)
@@ -199,28 +199,29 @@ public:
                 text.setPosition(13,y);
                 target.draw(text);
             };
-            plot(110,"K, J",&Sample::energy,{244,194,98});
-            plot(148,"v, m/s",&Sample::speed,{94,223,205});
-            plot(186,"spin, rad/s",&Sample::spin,{187,170,254});
+            plot(133,"K, J",&Sample::energy,{244,194,98});
+            plot(171,"v, m/s",&Sample::speed,{94,223,205});
+            plot(209,"spin, rad/s",&Sample::spin,{187,170,254});
         }
         if (diagnostics && hasFont) drawTriangleCount(target,triangleCount);
-        if (!hasFont || !(stats || energy || paused || speed!=1)) return;
+        if (!hasFont) return;
         refresh-=real;
         if (refresh<=0)
         {
             refresh=.2;
             std::ostringstream out;
-            out<<std::fixed<<std::setprecision(2)<<(paused?"Paused  ":"")<<speed<<"x";
+            out<<std::fixed<<std::setprecision(2)<<(paused?"Paused  ":"")<<speed<<"x"
+               <<"    K "<<kinetic<<" J    U "<<potential<<" J    Impact loss "<<world.impactLoss<<" J"
+               <<"    Max speed "<<maxSpeed<<" m/s";
             const auto& s=world.stats;
             if (stats)
-                out<<"    FPS "<<s.fps<<"    Physics "<<s.physicsMs<<" ms    Cut "<<s.fractureMs
+                out<<"\nFPS "<<s.fps<<"    Physics "<<s.physicsMs<<" ms    Cut "<<s.fractureMs
                    <<" ms    Draw "<<s.renderMs<<" ms\nBodies "<<s.bodies<<"    Sleep "<<s.sleeping
                    <<"    Triangles "<<s.triangles<<"    Edges "<<s.edges<<"    Steps "<<s.substeps
                    <<"    Pairs "<<s.pairs<<"    Contacts "<<s.contacts<<"    Dropped "<<s.dropped*1000<<" ms";
             if (grid) out<<"\n"<<(s.bodies<world.gridThreshold?"Grid preview / direct pairs":"Grid active");
             if (energy)
-                out<<"\nK "<<kinetic<<" J    U "<<potential<<" J    Impact loss "<<world.impactLoss
-                   <<" J    Friction "<<world.frictionLoss<<" J    Air "<<world.airLoss<<" J";
+                out<<"\nFriction "<<world.frictionLoss<<" J    Air "<<world.airLoss<<" J";
             label=out.str();
         }
         sf::Text text(label,font,14);

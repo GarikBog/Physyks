@@ -15,29 +15,24 @@ class SceneView
     std::vector<Dust> dust;
     bool stats=false,grid=false,wire=false,tips=false,energy=false;
     double refresh=0;
-    std::string label;
+    sf::Text label;
+    bool compact=false;
     struct Sample { double energy,speed,spin; };
     std::deque<Sample> history;
     double sampleTime=0;
 
-    void drawTriangleCount(sf::RenderWindow& target,std::size_t count) const
+    float drawTriangleCount(sf::RenderWindow& target,std::size_t count) const
     {
-        const auto size=target.getSize();
-        if (!size.x || !size.y) return;
-
-        // Draw in window pixels, independently of the scene scale and aspect ratio.
-        const auto scene=target.getView();
-        target.setView(sf::View(sf::FloatRect(0,0,float(size.x),float(size.y))));
         sf::Text text(L"Треугольники  "+std::to_wstring(count),font,16);
         const auto bounds=text.getLocalBounds();
         sf::RectangleShape panel({bounds.width+24.f,36.f});
-        const float left=float(size.x)-panel.getSize().x-10.f;
+        const float left=float(target.getSize().x)-panel.getSize().x-10.f;
         panel.setPosition(left,10.f);
         panel.setFillColor({10,22,34,225});
         text.setPosition(left+12.f-bounds.left,16.f);
         target.draw(panel);
         target.draw(text);
-        target.setView(scene);
+        return left;
     }
 
     void line(sf::Vector2f a,sf::Vector2f b,sf::Color color)
@@ -54,6 +49,8 @@ public:
         for (const auto path:{"C:/Windows/Fonts/segoeui.ttf","/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                               "/System/Library/Fonts/Supplemental/Arial.ttf"})
             if (std::filesystem::exists(path) && font.loadFromFile(path)) { hasFont=true; break; }
+        label.setFont(font);
+        label.setCharacterSize(14);
     }
 
     void key(sf::Keyboard::Key code)
@@ -96,6 +93,7 @@ public:
             {
                 if (!mesh->body || mesh->body->fixed || !mesh->body->hasPrevious) continue;
                 const auto& b=*mesh->body;
+                if (b.previousPosition==b.position && b.previousAngle==b.angle) continue;
                 sf::Transform transform;
                 transform.translate(Physics::screen(b.previousPosition+(b.position-b.previousPosition)*double(blend)));
                 transform.rotate(float((1-blend)*(b.angle-b.previousAngle)*180/std::numbers::pi));
@@ -174,10 +172,48 @@ public:
             history.push_back({kinetic,maxSpeed,maxSpin});
             if (history.size()>120) history.pop_front();
         }
-        if (energy && hasFont)
+        // Anchor all overlays to the window, even when the scene extends above the playfield.
+        const auto size=target.getSize();
+        if (!hasFont || !size.x || !size.y) return;
+        const auto scene=target.getView();
+        target.setView(sf::View(sf::FloatRect(0,0,float(size.x),float(size.y))));
+        const float right=diagnostics ? drawTriangleCount(target,triangleCount) : float(size.x);
+        refresh-=real;
+        const bool narrow=right<740.f;
+        if (refresh<=0 || compact!=narrow)
+        {
+            compact=narrow;
+            const char* gap=compact?"\n":"    ";
+            refresh=.2;
+            std::ostringstream out;
+            out<<std::fixed<<std::setprecision(2)<<(paused?"Paused  ":"")<<speed<<"x"
+               <<"    K "<<kinetic<<" J    U "<<potential<<" J"<<gap<<"Impact loss "<<world.impactLoss<<" J"
+               <<"    Max speed "<<maxSpeed<<" m/s";
+            const auto& s=world.stats;
+            if (stats)
+                out<<"\nFPS "<<s.fps<<"    Physics "<<s.physicsMs<<" ms    Cut "<<s.fractureMs
+                   <<" ms"<<gap<<"Draw "<<s.renderMs<<" ms\nBodies "<<s.bodies<<"    Sleep "<<s.sleeping
+                   <<"    Triangles "<<s.triangles<<"    Edges "<<s.edges<<gap<<"Steps "<<s.substeps
+                   <<"    Pairs "<<s.pairs<<"    Contacts "<<s.contacts<<gap<<"Dropped "<<s.dropped*1000<<" ms";
+            if (grid) out<<"\n"<<(s.bodies<world.gridThreshold?"Grid preview / direct pairs":"Grid active");
+            if (energy)
+                out<<"\nFriction "<<world.frictionLoss<<" J"<<gap<<"Air "<<world.airLoss<<" J";
+            label.setString(out.str());
+        }
+        const auto bounds=label.getLocalBounds();
+        const float scale=std::clamp((right-34.f)/bounds.width,0.f,1.f);
+        label.setScale(scale,scale);
+        label.setPosition(15,12);
+        sf::RectangleShape panel({bounds.width*scale+24,bounds.height*scale+24});
+        panel.setPosition(5,5);
+        panel.setFillColor({10,22,34,225});
+        target.draw(panel);
+        target.draw(label);
+        if (energy)
         {
             sf::RectangleShape bg({277,117});
-            bg.setPosition(5,130);
+            const float top=std::max(130.f,panel.getSize().y+15.f);
+            bg.setPosition(5,top);
             bg.setFillColor({10,22,34,222});
             target.draw(bg);
             auto plot=[&](float y,const char* name,auto member,sf::Color color)
@@ -199,37 +235,10 @@ public:
                 text.setPosition(13,y);
                 target.draw(text);
             };
-            plot(133,"K, J",&Sample::energy,{244,194,98});
-            plot(171,"v, m/s",&Sample::speed,{94,223,205});
-            plot(209,"spin, rad/s",&Sample::spin,{187,170,254});
+            plot(top+3,"K, J",&Sample::energy,{244,194,98});
+            plot(top+41,"v, m/s",&Sample::speed,{94,223,205});
+            plot(top+79,"spin, rad/s",&Sample::spin,{187,170,254});
         }
-        if (diagnostics && hasFont) drawTriangleCount(target,triangleCount);
-        if (!hasFont) return;
-        refresh-=real;
-        if (refresh<=0)
-        {
-            refresh=.2;
-            std::ostringstream out;
-            out<<std::fixed<<std::setprecision(2)<<(paused?"Paused  ":"")<<speed<<"x"
-               <<"    K "<<kinetic<<" J    U "<<potential<<" J    Impact loss "<<world.impactLoss<<" J"
-               <<"    Max speed "<<maxSpeed<<" m/s";
-            const auto& s=world.stats;
-            if (stats)
-                out<<"\nFPS "<<s.fps<<"    Physics "<<s.physicsMs<<" ms    Cut "<<s.fractureMs
-                   <<" ms    Draw "<<s.renderMs<<" ms\nBodies "<<s.bodies<<"    Sleep "<<s.sleeping
-                   <<"    Triangles "<<s.triangles<<"    Edges "<<s.edges<<"    Steps "<<s.substeps
-                   <<"    Pairs "<<s.pairs<<"    Contacts "<<s.contacts<<"    Dropped "<<s.dropped*1000<<" ms";
-            if (grid) out<<"\n"<<(s.bodies<world.gridThreshold?"Grid preview / direct pairs":"Grid active");
-            if (energy)
-                out<<"\nFriction "<<world.frictionLoss<<" J    Air "<<world.airLoss<<" J";
-            label=out.str();
-        }
-        sf::Text text(label,font,14);
-        text.setPosition(15,12);
-        sf::RectangleShape panel({text.getLocalBounds().width+24,text.getLocalBounds().height+24});
-        panel.setPosition(5,5);
-        panel.setFillColor({10,22,34,225});
-        target.draw(panel);
-        target.draw(text);
+        target.setView(scene);
     }
 };

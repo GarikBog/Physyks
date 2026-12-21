@@ -75,7 +75,8 @@ int main(int argc,char** argv)
         for (std::size_t i=0;i<blocks.size();++i)
         {
             const auto d=blocks[i]->body->position-initial[i];
-            if (std::hypot(d.x,d.y)>.05 || blocks[i]->size()!=2)
+            if (std::hypot(d.x,d.y)>.01 || std::hypot(blocks[i]->body->velocity.x,blocks[i]->body->velocity.y)>.015 ||
+                blocks[i]->size()!=2)
             {
                 std::cerr<<"Unstable block "<<i<<" displacement "<<d.x<<", "<<d.y<<" m\n";
                 return 19;
@@ -122,6 +123,23 @@ int main(int argc,char** argv)
                               sf::Vector2f(n*10.));
         Game::Tick(1.f/60);
         if (Game::physics.impacts.empty() || wall.size()<=2) { std::cerr<<"miss "<<offset<<"\n"; return 17; }
+        Game::End();
+    }
+    // At low speed the first cut can end almost exactly on the rectangle diagonal.
+    for (bool buildings:{false,true})
+    {
+        Game::physics.gravity=Game::physics.airDensity=0;
+        if (buildings) Game::AddBuildings(); else Game::AddWall();
+        auto& wall=*Game::SpawnedObjects().front();
+        const auto& box=*wall.body;
+        const double offset=buildings ? 53.3 : 57.;
+        const auto start=box.position+Physics::Vec{-box.half.x-Game::projectileRadius-.02,
+                                                    box.half.y-offset/Physics::scale};
+        Game::SpawnProjectile(sf::Vector2f(start),{2,0});
+        Game::Tick(1.f/60);
+        std::size_t triangles=0;
+        for (const auto* mesh:Game::GetPhysObjects()) triangles+=mesh->size();
+        if (wall.size()<=2 || Game::physics.stats.triangles!=triangles) return 21;
         Game::End();
     }
     Game::config=saved;

@@ -25,6 +25,8 @@ namespace Physics
             Body& b;
             Vec n, point;
             double depth;
+            bool restingBox=false;
+            double normalImpulse=0, tangentImpulse=0;
         };
 
         double extent(const Body& b, Vec n)
@@ -129,6 +131,7 @@ namespace Physics
                 const auto bounds=sweptBounds(into,0);
                 auto test=[&](Vec p)
                 {
+                    if (p.x<bounds.lo.x || p.x>bounds.hi.x || p.y<bounds.lo.y || p.y>bounds.hi.y) return;
                     const auto r=nearest(p,into,true);
                     if (!r.inside || r.distance<=1e-8) return;
                     candidates.push_back({(p+r.point)*.5,(p-r.point)*(sign/r.distance),r.distance});
@@ -330,7 +333,7 @@ namespace Physics
 
         void solve(Contact& c, bool first, World& world)
         {
-            auto& [a,b,n,p,depth] = c;
+            auto& [a,b,n,p,depth,restingBox,normalImpulse,tangentImpulse] = c;
             Vec r = p-a.position, s = p-b.position;
             auto relative = [&] { return b.velocity + perp(s)*b.omega - a.velocity - perp(r)*a.omega; };
             auto effective = [&](Vec dir) {
@@ -342,11 +345,20 @@ namespace Physics
                 b.impulse(j,p);
             };
             double vn = dot(relative(),n);
-            if (vn < 0)
+            constexpr double bounceThreshold = .2;
+            if (first)
+                restingBox=vn>=-bounceThreshold && !a.radius && !b.radius &&
+                    a.contour.empty() && b.contour.empty();
+            if (vn < 0 || normalImpulse>0)
             {
-                constexpr double bounceThreshold = .2;
                 double e = first && vn < -bounceThreshold ? std::min(a.restitution,b.restitution) : 0;
                 double j = -(1+e)*vn/effective(n);
+                // Adjust the load at each end of a support without pulling the bodies together.
+                if (restingBox)
+                {
+                    j=std::max(-normalImpulse,j);
+                    normalImpulse+=j;
+                }
                 // Dissipation depends on closing speed. The work done by a
                 // driven surface (e.g. the bucket) can increase world kinetic energy.
                 apply(n*j);
@@ -355,15 +367,18 @@ namespace Physics
                 if (first && vn < -bounceThreshold && loss > 0)
                     world.impacts.push_back({a.id,b.id,p,n,loss,j,a.position,b.position,a.angle,b.angle});
                 Vec t = perp(n);
-                double limit = std::sqrt(a.friction*b.friction)*j;
+                double limit = std::sqrt(a.friction*b.friction)*(restingBox?normalImpulse:j);
                 const double vt=dot(relative(),t), inverseMass=effective(t);
-                const double jt=std::clamp(-vt/inverseMass,-limit,limit);
+                const double jt=std::clamp(-vt/inverseMass,-limit-tangentImpulse,limit-tangentImpulse);
+                if (restingBox) tangentImpulse+=jt;
                 apply(t*jt);
                 world.frictionLoss -= jt*(vt+.5*jt*inverseMass);
             }
             if (first)
             {
-                constexpr double slop = .0001, correction = .8;
+                constexpr double slop = .0001;
+                // Two columns under one beam must not each correct the full penetration.
+                const double correction=restingBox ? .35 : .8;
                 Vec adjust = n*(correction*std::max(0.,depth-slop)/(a.inverseMass()+b.inverseMass()));
                 a.position -= adjust*a.inverseMass();
                 b.position += adjust*b.inverseMass();
@@ -429,6 +444,8 @@ namespace Physics
             stats.edges += b->contour.size();
         }
         SpatialGrid grid;
+        std::vector<Contact> hits;
+        std::vector<Contact*> supports;
         const double width=bodies.size()<gridThreshold?0:cellSize;
         impacts.clear();
         Body floor = Body::box({0,ground},{1,1},1);
@@ -523,7 +540,7 @@ namespace Physics
                     else b->position += b->velocity*h;
                     b->angle += b->omega*h;
                 }
-                std::vector<Contact> hits;
+                hits.clear();
                 const auto& pairs=grid.build(bodies,0,width);
                 std::size_t pairIndex=0;
                 for (std::size_t i = 0; i < bodies.size(); ++i)
@@ -578,6 +595,13 @@ namespace Physics
                     for (auto& c : hits)
                         if (!(c.a.sleeping || c.a.fixed) || !(c.b.sleeping || c.b.fixed))
                             solve(c,i == 0,*this);
+                // Only quiet box stacks need more iterations to distribute support loads.
+                for (auto& c:hits)
+                    if (c.restingBox) supports.push_back(&c);
+                if (!supports.empty())
+                    for (int i=0;i<iterations;++i)
+                        for (auto* c:supports) solve(*c,false,*this);
+                supports.clear();
                 for (auto* b:bodies)
                 {
                     if (b->fixed) continue;

@@ -395,6 +395,13 @@ PhysObject::SplitResult FractureSolver::advance(PhysObject& body, bool managed)
             result=body.split(tip.start,segment.end);
         }
     }
+    // An initial cut ending just beside an internal edge can leave a sliver.
+    // Retry a shorter segment on the same ray without lowering mesh limits.
+    if (result.status==Status::TooSmall && tip.initial && segment.event==Event::Travel)
+    {
+        segment.end=tip.start+(segment.end-tip.start)*.75f;
+        result=body.split(tip.start,segment.end);
+    }
     if (result.status!=Status::Cut)
     {
         // An earlier cut can change the mesh after the fan was planned.

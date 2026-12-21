@@ -110,7 +110,6 @@ namespace Game
         const auto start = SimulationStats::Clock::now();
         physics.advance(bodies(),TimeDelta);
         physics.stats.physicsMs = SimulationStats::ms(start);
-        for (auto* mesh : meshes) physics.stats.triangles += mesh->size();
         // Deliver after all substeps, before any mesh is cut or removed.
         for (const auto& hit : physics.impacts)
         {
@@ -142,6 +141,7 @@ namespace Game
         const auto fracture = SimulationStats::Clock::now();
         DestructionSystem::ProcessImpacts(TimeDelta);
         physics.stats.fractureMs = SimulationStats::ms(fracture);
+        for (auto* mesh : meshes) physics.stats.triangles += mesh->size();
         std::erase(objects, nullptr);
     }
 

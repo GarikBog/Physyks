@@ -1,5 +1,9 @@
 #include "Physics.h"
+#include "SpatialGrid.h"
 #include "Game.h"
+#include "DestructionSystem.h"
+#include "PhysObjectsFactory.h"
+#include <numbers>
 
 #include <cmath>
 #include <sstream>
@@ -51,6 +55,86 @@ int main()
     world.advance({&a},2);
     if (std::abs(a.velocity.x) > .05) return 7;
 
+    // A cut through the diagonal yields two uniform right triangles.
+    {
+        DestructionSystem cuts;
+        auto& panel=Game::SpawnPhysObject(PhysObjectsFactory::GetRect(100,100,Material{}));
+        panel.setPosition({100,100});
+        panel.destructible.emplace();
+        panel.body=Body::box({2.5,12.5},{2.5,2.5},18);
+        cuts.cut({49,49},{151,151});
+        if (Game::SpawnedObjects().size()!=2) return 11;
+        for (const auto& part : Game::SpawnedObjects())
+        {
+            const auto& f=*part->body;
+            if (f.contour.size()!=3 || std::abs(f.mass-9)>1e-5 ||
+                std::abs(f.inertia-6.25)>1e-4) return 12;
+        }
+        Game::ClearPhysObjects();
+    }
+
+    // L-shaped obstacle, including its empty upper-right quadrant.
+    World test;
+    test.airDensity=test.gravity=0;
+    auto corner=Body::box({3,3},{2,2},10);
+    corner.fixed=true;
+    corner.contour={{{-1,-1},{1,-1}},{{1,-1},{1,0}},{{1,0},{0,0}},
+                    {{0,0},{0,1}},{{0,1},{-1,1}},{{-1,1},{-1,-1}}};
+    auto shot=Body::sphere({4.5,3.5},.1,1000);
+    shot.velocity={-100,0};
+    test.advance({&shot,&corner},.01);
+    if (shot.velocity.x>=0 || !test.impacts.empty()) return 13;
+    test.advance({&shot,&corner},.01);
+    if (shot.velocity.x<=0 || shot.position.x<3.1) return 14;
+    auto block=Body::box({3.5,3.5},{.3,.3},1);
+    test.advance({&block,&corner},test.step);
+    if (!test.contacts.empty()) return 15;
+    block.velocity.x=-2;
+    test.advance({&block,&corner},.25);
+    if (block.position.x<3.1) return 16;
+    corner.angle=std::numbers::pi/2;
+    shot.position={2.5,3.5};
+    shot.velocity={0,0};
+    test.advance({&shot,&corner},test.step);
+    if (!test.contacts.empty()) return 17;
+
+    // Two identical triangles fill a square without a collision at the seam.
+    auto triangle=Body::box({0,3},{2,2},1);
+    triangle.contour={{{-1,-1},{1,-1}},{{1,-1},{-1,1}},{{-1,1},{-1,-1}}};
+    auto other=triangle;
+    other.angle=std::numbers::pi;
+    test.advance({&triangle,&other},test.step);
+    if (!test.contacts.empty()) return 18;
+    other.position-=Vec{.05,.05};
+    test.advance({&triangle,&other},test.step);
+    if (test.contacts.empty()) return 19;
+    triangle.position={0,1};
+    test.gravity=9.81;
+    test.advance({&triangle},1);
+    if (std::abs(triangle.position.y-1)>.002 || std::abs(triangle.omega)>.01) return 20;
+
+    Body dust=Body::box({100,100},{.0001,.0001},.1);
+    shot.position={0,10};
+    shot.velocity={100,0};
+    test.advance({&shot,&dust},test.step);
+    if (test.stats.substeps!=1) return 21;
+
+    SpatialGrid grid;
+    auto big=Body::box({-1,-1},{4,4},1);
+    auto small=Body::box({-1,-1},{2,2},1);
+    if (grid.build({&big,&small,&dust},0,1).size()!=1) return 22;
+    small.position.x=-10;
+    small.velocity.x=100;
+    if (grid.build({&big,&small},.1,1).size()!=1) return 23;
+    Body rest=Body::box({0,.5},{1,1},1);
+    test.advance({&rest},1);
+    if (!rest.sleeping) return 24;
+    rest.impulse({0,1},rest.position);
+    if (rest.sleeping) return 25;
+    test.advance({&rest},1);
+    test.ground=-3;
+    test.advance({&rest},.1);
+    if (rest.sleeping || rest.velocity.y>=0) return 26;
     std::ostringstream csv;
     world.exportState(csv,{&a});
     if (csv.str().find("kinetic") == std::string::npos) return 8;

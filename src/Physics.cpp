@@ -1,4 +1,5 @@
 #include "Physics.h"
+#include "SpatialGrid.h"
 #include "Game.h"
 
 #include <algorithm>
@@ -41,10 +42,179 @@ namespace Physics
             return b.position + x*(b.half.x*sign(dot(x,n))) + y*(b.half.y*sign(dot(y,n)));
         }
 
+        using Boundary = std::vector<Edge>;
+
+        const Boundary& boundary(const Body& b)
+        {
+            auto& edges = b.worldEdges;
+            if (!edges.empty() && b.cachedPosition==b.position && b.cachedAngle==b.angle)
+                return edges;
+            b.cachedPosition=b.position;
+            b.cachedAngle=b.angle;
+            edges.clear();
+            const Vec x = axis(b), y = perp(x);
+            const auto world = [&](Vec p){ return b.position+x*p.x+y*p.y; };
+            if (b.contour.empty())
+            {
+                const Vec u=x*b.half.x, v=y*b.half.y, p=b.position;
+                edges={{p-u-v,p+u-v},{p+u-v,p+u+v},{p+u+v,p-u+v},{p-u+v,p-u-v}};
+            }
+
+            edges.reserve(b.contour.size());
+            for (const auto& e : b.contour) edges.push_back({world(e.a),world(e.b)});
+            b.index.refit(edges,b.contour);
+            return edges;
+        }
+
+        struct Nearest
+        {
+            Vec point{};
+            double distance = INFINITY;
+            bool inside = false;
+        };
+
+        // Even-odd parity works for concavities and holes, independent of winding.
+        Nearest nearest(Vec p, const Body& target,bool insideOnly=false)
+        {
+            Nearest r;
+            const auto& edges=target.worldEdges;
+            target.index.query(edges,[&](Vec lo,Vec hi){
+                return hi.x>=p.x && lo.y<=p.y && hi.y>p.y;
+            },[&](Edge e){
+                const auto [a,b]=e;
+                const Vec d=b-a;
+                if ((a.y>p.y)!=(b.y>p.y) && p.x<a.x+d.x*(p.y-a.y)/d.y)
+                    r.inside=!r.inside;
+            });
+            if (insideOnly && !r.inside) return r;
+            double best=INFINITY;
+            target.index.query(edges,[&](Vec lo,Vec hi){
+                const Vec delta{std::clamp(p.x,lo.x,hi.x)-p.x,std::clamp(p.y,lo.y,hi.y)-p.y};
+                return dot(delta,delta)<=best;
+            },[&](Edge e){
+                const Vec d=e.b-e.a;
+                const Vec q=e.a+d*std::clamp(dot(p-e.a,d)/dot(d,d),0.,1.);
+                const double dist=dot(q-p,q-p);
+                if (dist<best) { best=dist; r.point=q; }
+            });
+            r.distance=std::sqrt(best);
+            return r;
+        }
+
+        void meshContact(Body& a, Body& b, std::vector<Contact>& hits)
+        {
+            const Vec delta=b.position-a.position;
+            for (Vec n : {Vec{1,0},Vec{0,1}})
+                if (std::abs(dot(delta,n))>extent(a,n)+extent(b,n)) return;
+            const auto& right=boundary(b);
+            if (a.radius)
+            {
+                const auto r=nearest(a.position,b);
+                if (!r.inside && r.distance>a.radius) return;
+                Vec n=r.distance>1e-10 ? (r.point-a.position)/r.distance : Vec{1,0};
+                if (r.inside) n=-n;
+                hits.push_back({a,b,n,r.point,a.radius+(r.inside?r.distance:-r.distance)});
+                return;
+            }
+            const auto& left=boundary(a);
+            // Sample vertices and interior spans between crossings. The latter
+            // catch intersecting thin arms even when no vertex is inside.
+            Contact best{a,b,{},{},1e-8};
+            struct Candidate { Vec point,normal; double depth; };
+            std::vector<Candidate> candidates;
+            auto probe=[&](const Boundary& from,const Body& into,double sign)
+            {
+                auto test=[&](Vec p)
+                {
+                    const auto r=nearest(p,into,true);
+                    if (!r.inside || r.distance<=1e-8) return;
+                    candidates.push_back({(p+r.point)*.5,(p-r.point)*(sign/r.distance),r.distance});
+                    if (r.distance<=best.depth) return;
+                    best.depth=r.distance;
+                    best.n=(p-r.point)*(sign/r.distance);
+                    best.point=(p+r.point)*.5;
+                };
+                std::vector<double> cuts;
+                for (auto [u,v] : from)
+                {
+                    test(u);
+                    test(v);
+                    test((u+v)*.5);
+                    cuts.clear();
+                    const Vec d=v-u;
+                    into.index.query(into.worldEdges,[&](Vec lo,Vec hi){
+                        return hi.x>=std::min(u.x,v.x) && lo.x<=std::max(u.x,v.x)
+                            && hi.y>=std::min(u.y,v.y) && lo.y<=std::max(u.y,v.y);
+                    },[&](Edge e){
+                        auto [p,q]=e;
+                        const double det=cross(d,q-p);
+                        if (std::abs(det)<1e-14) return;
+                        const double t=cross(p-u,q-p)/det, k=cross(p-u,d)/det;
+                        if (t>=0 && t<=1 && k>=0 && k<=1) cuts.push_back(t);
+                    });
+                    std::sort(cuts.begin(),cuts.end());
+                    for (std::size_t i=1;i<cuts.size();++i)
+                        test(u+d*((cuts[i-1]+cuts[i])*.5));
+                }
+            };
+            probe(left,b,1);
+            probe(right,a,-1);
+            if (candidates.empty()) return;
+            hits.push_back(best);
+            // Preserve a second, separated support on a nearly parallel face.
+            // Only the deepest contact receives positional correction.
+            double span=.001;
+            const Candidate* second=nullptr;
+            for (const auto& c:candidates)
+            {
+                const double distance=std::abs(cross(best.n,c.point-best.point));
+                if (distance>span && dot(best.n,c.normal)>.995 && c.depth>=best.depth*.8)
+                {
+                    span=distance;
+                    second=&c;
+                }
+            }
+            if (second) hits.push_back({a,b,second->normal,second->point,0});
+        }
+
+        // First contact with a static boundary: each segment swept by the
+        // ball radius consists of two offset lines and round endpoints.
+        double sweepBoundary(const Body& ball,const Body& mesh,double end,Vec& normal)
+        {
+            const Vec v=ball.velocity;
+            const double vv=dot(v,v), r=ball.radius;
+            if (!vv) return end;
+            for (auto [a,b] : boundary(mesh))
+            {
+                const Vec d=b-a, n=perp(d)/length(d);
+                const double speed=dot(v,n);
+                if (std::abs(speed)>1e-12)
+                {
+                    const double t=(-std::copysign(r,speed)-dot(ball.position-a,n))/speed;
+                    const double along=dot(ball.position+v*t-a,d);
+                    if (t>=0 && t<end && along>=0 && along<=dot(d,d))
+                    {
+                        normal=speed>0?n:-n;
+                        end=t;
+                    }
+                }
+                for (Vec corner : {a,b})
+                {
+                    const Vec q=ball.position-corner;
+                    const double k=dot(q,v), disc=k*k-vv*(dot(q,q)-r*r);
+                    if (disc<0 || k>=0) continue;
+                    const double t=(-k-std::sqrt(disc))/vv;
+                    if (t>=0 && t<end) { normal=-(q+v*t)/r; end=t; }
+                }
+            }
+            return end;
+        }
+
         void collide(Body& a, Body& b, std::vector<Contact>& hits)
         {
             if (a.fixed && b.fixed) return;
             if (!a.radius && b.radius) return collide(b,a,hits);
+            if (!a.contour.empty() || !b.contour.empty()) return meshContact(a,b,hits);
             Vec d = b.position - a.position;
             if (a.radius && b.radius)
             {
@@ -100,6 +270,7 @@ namespace Physics
         // Straight sides and corner arcs are checked separately to avoid false corner hits.
         double sweep(const Body& a, const Body& b, double end, Vec& normal)
         {
+            if (!b.contour.empty()) return sweepBoundary(a,b,end,normal);
             Vec x = axis(b), y = perp(x), d = a.position-b.position;
             auto side = [&](Vec n, Vec t, double half, double width) {
                 double speed = dot(a.velocity,n);
@@ -158,7 +329,7 @@ namespace Physics
                 const double loss = apply(n*j);
                 world.impactLoss += loss;
                 if (first && vn < -bounceThreshold && loss > 0)
-                    world.impacts.push_back({a.id,b.id,p,n,loss});
+                    world.impacts.push_back({a.id,b.id,p,n,loss,j,a.position,b.position,a.angle,b.angle});
                 Vec t = perp(n);
                 double limit = std::sqrt(a.friction*b.friction)*j;
                 world.frictionLoss += apply(t*std::clamp(-dot(relative(),t)/effective(t),-limit,limit));
@@ -202,12 +373,14 @@ namespace Physics
 
     void Body::addForce(Vec f, Vec point)
     {
+        if (f!=Vec{}) wake();
         force += f;
         torque += cross(point-position,f);
     }
 
     void Body::impulse(Vec j, Vec point)
     {
+        if (sleeping && j!=Vec{}) wake();
         velocity += j*inverseMass();
         omega += cross(point-position,j)*inverseInertia();
     }
@@ -221,6 +394,15 @@ namespace Physics
     {
         if (step <= 0 || maxSubstep <= 0 || !std::isfinite(elapsed) || elapsed < 0)
             throw std::invalid_argument("Invalid time step");
+        stats = {};
+        stats.bodies = bodies.size();
+        for (auto* b : bodies)
+        {
+            b->worldEdges.clear(); // Public geometry may change between calls.
+            stats.edges += b->contour.size();
+        }
+        SpatialGrid grid;
+        const double width=bodies.size()<gridThreshold?0:cellSize;
         impacts.clear();
         Body floor = Body::box({0,ground},{1,1},1);
         floor.fixed = true;
@@ -229,25 +411,46 @@ namespace Physics
         while (accumulator + 1e-12 >= step)
         {
             accumulator -= step;
+            for (auto* b:bodies)
+            {
+                b->previousPosition=b->position;
+                b->previousAngle=b->angle;
+                b->hasPrevious=true;
+            }
             double remaining = step;
             contacts.clear();
             while (remaining > 1e-12)
             {
+                const auto firstImpact=impacts.size();
+                ++stats.substeps;
                 double h = std::min(maxSubstep,remaining);
-                double smallest = INFINITY, speed = 0;
+                // Bound travel only for nearby moving pairs. Static obstacles
+                // already have continuous circle collision detection.
                 for (auto* b : bodies)
                 {
                     b->force = {};
                     b->torque = 0;
-                    smallest = std::min(smallest,b->radius ? b->radius : std::min(b->half.x,b->half.y));
-                    speed = std::max(speed,length(b->velocity)+std::abs(b->omega)*length(b->half));
                 }
-                // Limit relative travel even for moving or rotating thin obstacles.
-                if (speed > 0) h = std::min(h,.25*smallest/speed);
+                auto size=[](const Body& b){return b.radius?b.radius:std::min(b.half.x,b.half.y);};
+                auto reach=[](const Body& b){return b.radius?b.radius:length(b.half);};
+                for (auto [i,j]:grid.build(bodies,h,width))
+                    {
+                        const auto& a=*bodies[i];
+                        const auto& b=*bodies[j];
+                        if ((a.fixed && b.fixed) || (a.radius && b.fixed && !b.radius)
+                            || (b.radius && a.fixed && !a.radius)) continue;
+                        const double speed=length(a.velocity-b.velocity)
+                            +std::abs(a.omega)*reach(a)+std::abs(b.omega)*reach(b);
+                        if (speed<=0 || length(a.position-b.position)>reach(a)+reach(b)+speed*h) continue;
+                        h=std::min(h,std::max(std::min(step,maxSubstep)/16,
+                            .25*std::min(size(a),size(b))/speed));
+                    }
                 if (forces) forces(h);
                 for (auto* b : bodies)
                 {
-                    if (b->fixed) continue;
+                    if (b->sleeping && (b->velocity!=Vec{} || b->omega!=0 || b->force!=Vec{} || b->torque!=0))
+                        b->wake();
+                    if (b->fixed || b->sleeping) continue;
                     Vec u = b->velocity-wind;
                     Vec dragForce = u*(-.5*airDensity*drag*pi*b->radius*b->radius*length(u));
                     airLoss -= dot(dragForce,b->velocity)*h;
@@ -257,7 +460,7 @@ namespace Physics
                 // Split free flight at the earliest static impact.
                 for (auto* b : bodies)
                 {
-                    if (b->fixed) continue;
+                    if (b->fixed || b->sleeping) continue;
                     double flight = h;
                     Body* obstacle = nullptr;
                     Vec normal{0,-1};
@@ -286,6 +489,7 @@ namespace Physics
                         Vec point = b->position+normal*b->radius;
                         Contact c{*b,*obstacle,normal,point,0};
                         solve(c,true,*this);
+                        ++stats.contacts;
                         contacts.push_back(point);
                         b->position += b->velocity*(h-flight);
                     }
@@ -293,33 +497,113 @@ namespace Physics
                     b->angle += b->omega*h;
                 }
                 std::vector<Contact> hits;
+                const auto& pairs=grid.build(bodies,0,width);
+                std::size_t pairIndex=0;
                 for (std::size_t i = 0; i < bodies.size(); ++i)
                 {
                     auto& b = *bodies[i];
-                    Vec p = support(b,{0,-1});
-                    if (!b.fixed && p.y <= ground)
-                        hits.push_back({b,floor,{0,-1},p,ground-p.y});
-                    for (std::size_t j = 0; j < i; ++j) collide(b,*bodies[j],hits);
+                    if (!b.fixed && !b.contour.empty())
+                    {
+                        // Keep both ends of a resting face, independent of triangulation.
+                        const auto& edges=boundary(b);
+                        Vec low{0,INFINITY};
+                        for (auto [u,v] : edges)
+                            for (Vec q : {u,v}) if (q.y<low.y) low=q;
+                        if (low.y<=ground)
+                        {
+                            Vec left=low, right=low;
+                            for (auto [u,v] : edges)
+                                for (Vec q : {u,v})
+                                {
+                                    if (q.y>ground || q.y>low.y+1e-4) continue;
+                                    if (q.x<left.x) left=q;
+                                    if (q.x>right.x) right=q;
+                                }
+                            // Correct penetration only once for this body.
+                            hits.push_back({b,floor,{0,-1},left,ground-low.y});
+                            if (right.x-left.x>1e-7)
+                                hits.push_back({b,floor,{0,-1},right,0});
+                        }
+                    }
+                    else if (!b.fixed)
+                    {
+                        const Vec p=support(b,{0,-1});
+                        if (p.y<=ground) hits.push_back({b,floor,{0,-1},p,ground-p.y});
+                    }
+                    while (pairIndex<pairs.size() && pairs[pairIndex].first==i)
+                        collide(b,*bodies[pairs[pairIndex++].second],hits);
                 }
+                stats.pairs += pairs.size();
+                stats.contacts += hits.size();
                 for (auto& c : hits) contacts.push_back(c.point);
+                // Recheck support each step. Moving contacts wake resting bodies.
+                for (auto& hit:hits)
+                {
+                    auto wakeOnMotion=[](Body& resting,const Body& other){
+                        if (resting.sleeping && !other.fixed && !other.sleeping &&
+                            (length(other.velocity)>.08 || std::abs(other.omega)>.08)) resting.wake();
+                    };
+                    wakeOnMotion(hit.a,hit.b);
+                    wakeOnMotion(hit.b,hit.a);
+                }
                 constexpr int iterations = 10;
                 for (int i = 0; i < iterations; ++i)
-                    for (auto& c : hits) solve(c,i == 0,*this);
+                    for (auto& c : hits)
+                        if (!(c.a.sleeping || c.a.fixed) || !(c.b.sleeping || c.b.fixed))
+                            solve(c,i == 0,*this);
+                for (auto* b:bodies)
+                {
+                    if (b->fixed) continue;
+                    const bool supported=std::any_of(hits.begin(),hits.end(),[&](const Contact& c){
+                        return (&c.a==b && c.n.y<-.5) || (&c.b==b && c.n.y>.5);
+                    });
+                    if (!supported || length(b->velocity)>.015 || std::abs(b->omega)>.02)
+                        b->wake();
+                    else if ((b->quietTime+=h)>.5)
+                    {
+                        b->sleeping=true;
+                        b->velocity={};
+                        b->omega=0;
+                    }
+                }
+                // Damage starts on contact entry. Keep solving impulses on persistent contacts.
+                std::set<std::pair<unsigned,unsigned>> touching;
+                for (const auto& contact:hits)
+                    touching.insert(std::minmax(contact.a.id,contact.b.id));
+                auto write=firstImpact;
+                for (auto k=firstImpact;k<impacts.size();++k)
+                {
+                    const auto& hit=impacts[k];
+                    const std::pair<unsigned,unsigned> key=std::minmax(hit.a,hit.b);
+                    if (key.second && previousContacts.contains(key)) continue;
+                    impacts[write++]=hit;
+                }
+                impacts.resize(write);
+                previousContacts.swap(touching);
                 time += h;
                 remaining -= h;
                 if (afterContacts) afterContacts(h);
             }
         }
+        for (auto* b:bodies) if (b->sleeping) ++stats.sleeping;
     }
 
     void World::draw(sf::RenderWindow& window, const std::vector<Body*>& bodies) const
     {
+        std::vector<sf::Vertex> lines;
+        lines.reserve(2*(stats.edges+bodies.size()));
         for (auto* b : bodies)
         {
-            sf::Vertex line[] = {{screen(b->position),sf::Color::Blue},
-                                 {screen(b->position+b->velocity*.1),sf::Color::Blue}};
-            window.draw(line,2,sf::Lines);
+            if (!b->contour.empty())
+                for (auto [u,v] : boundary(*b))
+                {
+                    lines.emplace_back(screen(u),sf::Color::Green);
+                    lines.emplace_back(screen(v),sf::Color::Green);
+                }
+            lines.emplace_back(screen(b->position),sf::Color::Cyan);
+            lines.emplace_back(screen(b->position+b->velocity*.1),sf::Color::Cyan);
         }
+        if (!lines.empty()) window.draw(lines.data(),lines.size(),sf::Lines);
         sf::CircleShape marker(3);
         marker.setOrigin(3,3);
         marker.setFillColor(sf::Color::Red);

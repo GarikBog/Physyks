@@ -11,7 +11,7 @@
 #include <vector>
 
 class PhysObject;
-class DestructionSystem;
+
 
 namespace Game
 {
@@ -36,7 +36,14 @@ namespace Game
     void UnregisterTickableObject(ITickableObject* obj);
     void Tick(float TimeDelta);
 
-    PhysObject& AddWall(DestructionSystem& scene);
+    // Registry includes externally owned meshes. Only spawned objects are owned here.
+    const std::vector<PhysObject*>& GetPhysObjects();
+    const std::vector<std::unique_ptr<PhysObject>>& SpawnedObjects();
+    PhysObject& SpawnPhysObject(std::unique_ptr<PhysObject> mesh);
+    PhysObject& SpawnPhysObject(PhysObject&& mesh);
+    bool DestroyPhysObject(PhysObject& mesh);
+    void ClearPhysObjects();
+    PhysObject& AddWall();
     void Initialize();
     void Run();
     void End();

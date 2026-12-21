@@ -9,6 +9,7 @@ class FractureSolver
 {
 public:
     using Point = PhysObject::Point;
+    static constexpr double unitsPerJoule=.08;
     struct Impact { Point origin; Point direction; float energy; };
     void begin(const PhysObject& body, Impact impact, FractureMaterial material, unsigned seed);
     struct Sample { Point position, direction; float weight; };
@@ -26,9 +27,13 @@ private:
         Point start;
         float angle, axis, energy, length;
         unsigned age;
+        float normal;
         PhysObject* owner=nullptr;
+        unsigned crossings=0;
     };
-    struct Segment { Point end; bool stop; };
+    enum class Event { Travel, Stop, Crossing };
+    struct Segment { Point end; Event event; float sine=0; };
+    void crossCrack(const Segment& segment,const Tip& tip);
     FractureMaterial mat;
     std::deque<Tip> pending;
     std::mt19937 rng;
@@ -36,7 +41,14 @@ private:
     float threshold() const { return 4.f+30.f*mat.hardness; }
     Segment nextSegment(const PhysObject& body) const;
     Segment trace(const PhysObject& body, Point start, Point end) const;
-    float costPerPixel() const { return 0.32f + 0.55f * mat.strength; }
+    float normal=0;
+    float costPerPixel(float angle) const
+    {
+        const float cost=mat.toughness>0?
+            float(mat.toughness*mat.thickness*unitsPerJoule/Physics::scale):.32f+.55f*mat.strength;
+        const float cosine=std::cos(angle-normal);
+        return cost*(1+mat.normalResistance*cosine*cosine);
+    }
     void enqueue(Point start, float angle, float axis, float energy, unsigned age);
     void branch(Point end, const Tip& tip);
 };

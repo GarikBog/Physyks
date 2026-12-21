@@ -7,6 +7,7 @@
 
 #include "Catapulta.h"
 #include "DestructionSystem.h"
+#include "SceneView.h"
 
 namespace Game
 {
@@ -24,10 +25,35 @@ namespace Game
     static bool diagnostics = false;
     static unsigned nextId = 1;
 
-    static std::unique_ptr<PhysObject>& projectile()
+    static std::vector<PhysObject*> meshes;
+    static std::vector<ITickableObject*> ticks;
+    static PhysObject* projectile = nullptr;
+
+    static std::vector<std::unique_ptr<PhysObject>> owned;
+
+    const std::vector<std::unique_ptr<PhysObject>>& SpawnedObjects() { return owned; }
+
+    PhysObject& SpawnPhysObject(std::unique_ptr<PhysObject> mesh)
     {
-        static std::unique_ptr<PhysObject> shot;
-        return shot;
+        if (!mesh) throw std::invalid_argument("Missing mesh");
+        return *owned.emplace_back(std::move(mesh));
+    }
+
+    PhysObject& SpawnPhysObject(PhysObject&& mesh)
+    {
+        return SpawnPhysObject(std::make_unique<PhysObject>(std::move(mesh)));
+    }
+
+    bool DestroyPhysObject(PhysObject& mesh)
+    {
+        if (projectile == &mesh) projectile = nullptr;
+        return std::erase_if(owned, [&](const auto& p){ return p.get() == &mesh; }) != 0;
+    }
+
+    void ClearPhysObjects()
+    {
+        projectile = nullptr;
+        owned.clear();
     }
 
     void SpawnProjectile(sf::Vector2f position, sf::Vector2f velocity)
@@ -39,13 +65,13 @@ namespace Game
             float(projectileRadius*Physics::scale),config.material));
         shot->body = body;
         shot->Tick(0);
-        projectile() = std::move(shot);
+        if (projectile) DestroyPhysObject(*projectile);
+        projectile = &SpawnPhysObject(std::move(shot));
     }
 
     static std::vector<ITickableObject*>& tickableObjects()
     {
-        static std::vector<ITickableObject*> objects;
-        return objects;
+        return ticks;
     }
 
     void RegisterTickableObject(ITickableObject* obj)
@@ -61,7 +87,7 @@ namespace Game
         if (it != objects.end()) *it = nullptr;
     }
 
-    static std::vector<PhysObject*> meshes;
+    const std::vector<PhysObject*>& GetPhysObjects() { return meshes; }
     void RegisterPhysObject(PhysObject* mesh) { meshes.push_back(mesh); }
     void UnregisterPhysObject(PhysObject* mesh) { std::erase(meshes, mesh); }
 
@@ -80,24 +106,38 @@ namespace Game
     void Tick(float TimeDelta)
     {
         auto& objects = tickableObjects();
+        const auto start = SimulationStats::Clock::now();
         physics.advance(bodies(),TimeDelta);
+        physics.stats.physicsMs = SimulationStats::ms(start);
+        for (auto* mesh : meshes) physics.stats.triangles += mesh->size();
         // Deliver after all substeps, before any mesh is cut or removed.
         for (const auto& hit : physics.impacts)
         {
+            int targets=0;
+            for (auto* mesh:meshes)
+                if (mesh->body && mesh->destructible &&
+                    (mesh->body->id==hit.a || mesh->body->id==hit.b)) ++targets;
             for (auto* mesh : meshes)
             {
                 if (!mesh->destructible || !mesh->body) continue;
                 const auto id = mesh->body->id;
                 if (id != hit.a && id != hit.b) continue;
                 const auto n = id == hit.b ? hit.normal : -hit.normal;
-                constexpr double unitsPerJoule = 0.08;
-                mesh->destructible->Hit(Physics::screen(hit.point),
-                    {float(n.x),float(-n.y)},float(hit.loss*unitsPerJoule));
+                constexpr double unitsPerJoule = FractureSolver::unitsPerJoule;
+                const double share=hit.loss/targets;
+                const double motion=mesh->body->fixed ? .08*share : 0;
+                mesh->destructible->contact(Physics::screen(hit.point),
+                    {float(n.x),float(-n.y)},float((share-motion)*unitsPerJoule),
+                    Physics::screen(id==hit.b?hit.centerB:hit.centerA),
+                    id==hit.b?hit.angleB:hit.angleA,hit.impulse/targets,motion);
             }
         }
         const auto count = objects.size();
         for (std::size_t i = 0; i < count; ++i)
             if (auto* object = objects[i]) object->Tick(TimeDelta);
+        const auto fracture = SimulationStats::Clock::now();
+        DestructionSystem::ProcessImpacts(TimeDelta);
+        physics.stats.fractureMs = SimulationStats::ms(fracture);
         std::erase(objects, nullptr);
     }
 
@@ -155,24 +195,40 @@ namespace Game
         }
     }
 
-    PhysObject& AddWall(DestructionSystem& scene)
+    PhysObject& AddWall()
     {
         constexpr float width = 100, height = 340;
+        auto material=config.material;
+        if (window && !material.texture)
+        {
+            sf::Image stone;
+            stone.create(unsigned(width),unsigned(height));
+            std::mt19937 noise(config.seed);
+            for (unsigned y=0;y<unsigned(height);++y)
+                for (unsigned x=0;x<unsigned(width);++x)
+                {
+                    const int shade=175+int(noise()%22)+(x<3?22:0)-(x>95?26:0);
+                    stone.setPixel(x,y,sf::Color(sf::Uint8(shade+9),sf::Uint8(shade+4),sf::Uint8(shade-4)));
+                }
+            auto texture=std::make_shared<sf::Texture>();
+            if (texture->loadFromImage(stone)) material.texture=texture;
+        }
         auto wall = std::make_unique<PhysObject>(
-            PhysObjectsFactory::GetRect(width,height,config.material));
+            PhysObjectsFactory::GetRect(width,height,material));
         wall->body = Physics::Body::box({680/Physics::scale,height/(2*Physics::scale)},
             {width/Physics::scale,height/Physics::scale},800);
         wall->body->fixed = true;
         wall->Tick(0);
-        return scene.add(std::move(wall),float(window_height));
+        wall->destructible.emplace().baseY = float(window_height);
+        return SpawnPhysObject(std::move(wall));
     }
 
     void Run()
     {
+        SceneView view;
         Catapulta launcher;
         launcher.SetPosition({ 365,520 });
-        DestructionSystem scene;
-        AddWall(scene);
+        AddWall();
         window->setKeyRepeatEnabled(false);
         sf::Clock tickClock;
         while (window && window->isOpen())
@@ -180,29 +236,41 @@ namespace Game
             sf::Event event{};
             while (window->isOpen() && window->pollEvent(event))
             {
+                if (event.type==sf::Event::KeyPressed) view.key(event.key.code);
                 if (event.type == sf::Event::KeyPressed && event.key.code == sf::Keyboard::Space)
                     launcher.StartCharging();
                 if (event.type == sf::Event::KeyReleased && event.key.code == sf::Keyboard::Space)
                     launcher.StartReturn();
                 if (event.type == sf::Event::KeyPressed && event.key.code == sf::Keyboard::R)
                 {
-                    projectile().reset();
-                    scene.clear();
-                    AddWall(scene);
+                    ClearPhysObjects();
+                    physics=Physics::World{};
+                    AddWall();
                 }
                 handleEvent(event);
             }
             if (!window->isOpen()) break;
 
             const float TimeDelta = tickClock.restart().asSeconds();
-            Tick(TimeDelta);
+            // Keep offline World::advance exact; limit catch-up only for live frames.
+            const float budget=float(12*physics.step);
+            const float dt=view.paused?(view.single?float(physics.step):0.f):
+                std::min(TimeDelta*view.speed,budget);
+            view.single=false;
+            const double previousRender=physics.stats.renderMs;
+            if (dt>0) Tick(dt);
+            physics.stats.renderMs=previousRender;
+            physics.stats.dropped=view.paused?0:std::max(0.f,TimeDelta*view.speed-budget);
             if (!window || !window->isOpen()) break;
 
+            const auto render = SimulationStats::Clock::now();
             window->clear(sf::Color(61, 83, 105));
-            for (auto* object : drawable_objects) object->Draw(*window);
+            view.draw(*window,dt,TimeDelta,diagnostics);
             const auto cursor = window->mapPixelToCoords(sf::Mouse::getPosition(*window));
             for (auto* object : clickable_objects) object->Hover(cursor);
             if (diagnostics) physics.draw(*window,bodies());
+            physics.stats.renderMs = SimulationStats::ms(render);
+            physics.stats.fps = TimeDelta>0 ? 1./TimeDelta : 0;
             window->display();
         }
         End();
@@ -210,7 +278,8 @@ namespace Game
 
     void End()
     {
-        projectile().reset();
+        ClearPhysObjects();
+        physics=Physics::World{};
         window.reset();
     }
 }

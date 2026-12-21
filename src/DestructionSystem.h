@@ -6,17 +6,23 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
-#include <unordered_map>
+#include "Game.h"
 
-// Owns mesh objects. Addresses stay stable until clear(). One impact at a time.
+// Game invokes ProcessImpacts once per frame. Instances control manual demo playback.
 class DestructionSystem : public ITickableObject
 {
     using Point = PhysObject::Point;
     using Status = PhysObject::SplitResult::Status;
-    std::vector<std::unique_ptr<PhysObject>> bodies;
-    std::unordered_map<const PhysObject*,float> bases;
-    FractureSolver solver;
+    FractureSolver playback;
     float elapsed=0;
+
+    bool hasTarget() const
+    {
+        const auto& objects = Game::GetPhysObjects();
+        auto* target = playback.pending.front().owner;
+        return std::find(objects.begin(),objects.end(),target)!=objects.end()
+            && target->destructible.has_value();
+    }
 
     static bool touchesBase(const PhysObject& body,float y)
     {
@@ -41,38 +47,93 @@ class DestructionSystem : public ITickableObject
         return sum;
     }
 
-    void rebuild(PhysObject& mesh, const Physics::Body& parent, double density)
+    static void rebuild(PhysObject& mesh, const Physics::Body& parent, double density)
     {
-        const auto center = mesh.pivot();
+        const auto center = mesh.centroid();
+        if (center != mesh.pivot()) mesh.setPivot(center);
         const double angle = -mesh.rotation()*std::numbers::pi/180.;
         const double c = std::cos(angle), s = std::sin(angle);
-        Physics::Vec half{};
+        Physics::Body fragment;
+        fragment.position = {center.x/Physics::scale,(Game::window_height-center.y)/Physics::scale};
         for (std::size_t i=0; i<mesh.size(); ++i)
-            for (const auto& v : mesh.triangle(i).vertices())
-            {
-                const auto d = v.position-center;
-                half.x = std::max(half.x,std::abs(c*d.x-s*d.y));
-                half.y = std::max(half.y,std::abs(s*d.x+c*d.y));
-            }
-        // Approximate irregular fragments with smaller boxes to limit overlap.
-        const double fill = std::sqrt(area(mesh)/(4*half.x*half.y));
-        auto box = Physics::Body::box({center.x/Physics::scale,
-            (Game::window_height-center.y)/Physics::scale},
-            half*(2*fill/Physics::scale),density*area(mesh));
-        box.fixed = anchored(mesh);
-        box.angle = angle;
-        box.friction = parent.friction;
-        box.restitution = parent.restitution;
-        if (!box.fixed)
         {
-            const auto r = box.position-parent.position;
-            box.velocity = parent.velocity + Physics::Vec{-r.y,r.x}*parent.omega;
-            box.omega = parent.omega;
+            const auto& t = mesh.triangle(i);
+            Physics::Vec local[3];
+            for (std::size_t e=0; e<3; ++e)
+            {
+                const auto d = Physics::Vec(t.vertices()[e].position)-Physics::Vec(center);
+                local[e] = {(c*d.x-s*d.y)/Physics::scale,(-s*d.x-c*d.y)/Physics::scale};
+                fragment.half.x = std::max(fragment.half.x,std::abs(local[e].x));
+                fragment.half.y = std::max(fragment.half.y,std::abs(local[e].y));
+            }
+            // Polar second moment of a uniform triangle about the fragment centroid.
+            const double m = density*t.area();
+            fragment.mass += m;
+            for (std::size_t e=0; e<3; ++e)
+            {
+                const auto a = local[e], b = local[(e+1)%3];
+                fragment.inertia += m*(a.x*a.x+a.y*a.y+a.x*b.x+a.y*b.y)/6.;
+                if (!mesh.neighbors(i)[e] && !t.cracked(e) && a!=b)
+                    fragment.contour.push_back({a,b});
+            }
         }
-        mesh.body = box;
+        // Merge straight boundary chains only at degree-two vertices.
+        auto& edges=fragment.contour;
+        for (std::size_t i=0; i<edges.size(); ++i)
+        {
+            for (;;)
+            {
+                const auto a=edges[i].a, b=edges[i].b;
+                std::size_t next=edges.size();
+                for (std::size_t j=0;j<edges.size();++j)
+                    if (j!=i && (edges[j].a==b || edges[j].b==b))
+                    {
+                        if (next!=edges.size()) { next=edges.size(); break; }
+                        next=j;
+                    }
+                if (next<=i || next==edges.size()) break;
+                const auto end=edges[next].a==b?edges[next].b:edges[next].a;
+                const auto u=b-a,v=end-b;
+                if (u.x*v.x+u.y*v.y<=0 ||
+                    std::abs(u.x*v.y-u.y*v.x)>1e-8*std::hypot(u.x+v.x,u.y+v.y)) break;
+                edges[i].b=end;
+                edges.erase(edges.begin()+next);
+            }
+        }
+        fragment.fixed = anchored(mesh);
+        fragment.angle = angle;
+        fragment.friction = parent.friction;
+        fragment.restitution = parent.restitution;
+        if (!fragment.fixed)
+        {
+            const auto r = fragment.position-parent.position;
+            fragment.velocity = parent.velocity + Physics::Vec{-r.y,r.x}*parent.omega;
+            fragment.omega = parent.omega;
+        }
+        mesh.body = std::move(fragment);
     }
 
-    void collect(PhysObject& original, PhysObject::SplitResult& result)
+    static Destructible::Impact worldHit(const PhysObject& body,Destructible::Impact hit)
+    {
+        if (hit.local)
+        {
+            const double angle=body.rotation()*std::numbers::pi/180.;
+            hit.point=body.pivot()+Destructible::rotate(hit.point,angle);
+            hit.direction=Destructible::rotate(hit.direction,angle);
+            hit.local=false;
+        }
+        return hit;
+    }
+
+    static void localize(const PhysObject& body,Destructible::Impact& hit)
+    {
+        const double angle=-body.rotation()*std::numbers::pi/180.;
+        hit.point=Destructible::rotate(hit.point-body.pivot(),angle);
+        hit.direction=Destructible::rotate(hit.direction,angle);
+        hit.local=true;
+    }
+
+    static void collect(PhysObject& original, PhysObject::SplitResult& result, FractureSolver& solver)
     {
         if (result.detached.empty()) return;
         // A crack tip on a shared boundary belongs to the side it points into.
@@ -80,91 +141,194 @@ class DestructionSystem : public ITickableObject
         {
             if (tip.owner!=&original) continue;
             const Point direction(std::cos(tip.angle),std::sin(tip.angle));
-            const auto probe=tip.start+direction*std::min(0.01f,tip.length*0.5f);
-            if (original.hitTest(probe)) continue;
-            tip.owner=nullptr;
+            const auto probe=tip.start+direction*std::min(.001f,tip.length*.5f);
+            tip.owner=original.hitTest(probe)?&original:nullptr;
             for (const auto& part:result.detached)
-                if (part->hitTest(probe)) { tip.owner=part.get(); break; }
+            {
+                if (!part->hitTest(probe)) continue;
+                if (tip.owner) { tip.owner=nullptr; break; } // ambiguous seam
+                tip.owner=part.get();
+            }
         }
         std::erase_if(solver.pending,[](const auto& tip){return !tip.owner;});
 
         const auto parent = original.body;
-        const auto first = bodies.size();
-        const auto base=bases.extract(&original);
-        for (auto& part:result.detached)
-            add(std::move(part),base.empty() ? std::nullopt : std::optional<float>(base.mapped()));
-        if (!base.empty() && touchesBase(original,base.mapped()))
-            bases.emplace(&original,base.mapped());
+        const auto base = original.destructible->baseY;
+        if (base && !touchesBase(original,*base)) original.destructible->baseY.reset();
+        for (auto& part : result.detached)
+        {
+            auto& component = part->destructible.emplace();
+            if (base && touchesBase(*part,*base)) component.baseY = base;
+        }
         if (parent)
         {
             double total = area(original);
-            for (auto i=first; i<bodies.size(); ++i) total += area(*bodies[i]);
+            for (const auto& part : result.detached) total += area(*part);
             const double density = parent->mass/total;
             rebuild(original,*parent,density);
             original.body->id = parent->id;
-            for (auto i=first; i<bodies.size(); ++i) rebuild(*bodies[i],*parent,density);
+            for (auto& part : result.detached) rebuild(*part,*parent,density);
         }
+        auto queued=std::move(original.destructible->pending);
+        original.destructible->pending.clear();
+        for (auto hit:queued)
+        {
+            auto* owner=&original;
+            const Point probe=hit.point+hit.direction*.001f;
+            if (!original.hitTest(probe))
+                for (auto& part:result.detached)
+                    if (part->hitTest(probe)) { owner=part.get(); break; }
+            localize(*owner,hit);
+            owner->destructible->pending.push_back(hit);
+        }
+        for (auto& part : result.detached) Game::SpawnPhysObject(std::move(part));
+    }
+
+    static void advance(FractureSolver& solver)
+    {
+        auto& body = *solver.pending.front().owner;
+        for (auto& hit:body.destructible->pending) hit=worldHit(body,hit);
+        auto result = solver.advance(body,true);
+        if (result.detached.empty())
+            for (auto& hit:body.destructible->pending) localize(body,hit);
+        collect(body,result,solver);
     }
 
 public:
-    void Tick(float dt) override
+    // Store unfinished tips in their own part's frame between updates.
+    static void transformTips(FractureSolver& solver,PhysObject& mesh,bool local)
     {
-        if (active()) { update(dt); return; }
-        // Finish each physical cut before the next integration moves its tips.
-        const auto count = bodies.size();
-        for (std::size_t i=0; i<count; ++i)
+        const double angle=mesh.rotation()*std::numbers::pi/180.;
+        for (auto& tip:solver.pending)
         {
-            auto& mesh = *bodies[i];
-            if (!mesh.destructible || mesh.destructible->pending.empty()) continue;
-            if (mesh.body) mesh.Tick(0);
-            const auto hit = mesh.destructible->pending.front();
-            mesh.destructible->pending.pop_front();
-            const FractureSolver::Sample sample{hit.point,hit.direction,1};
-            begin(mesh,{&sample,1},hit.energy,Game::config.seed);
-            while (active()) step();
+            tip.start=local?Destructible::rotate(tip.start-mesh.pivot(),-angle):
+                mesh.pivot()+Destructible::rotate(tip.start,angle);
+            const float turn=float(local?-angle:angle);
+            tip.angle+=turn;
+            tip.axis+=turn;
+            tip.normal+=turn;
+            tip.owner=local?nullptr:&mesh;
         }
     }
 
-    const auto& pieces() const { return bodies; }
-    bool anchored(const PhysObject& body) const { return bases.contains(&body); }
-    bool active() const { return solver.active(); }
-    std::size_t count() const { return solver.count(); }
-    float remaining() const { return solver.remaining(); }
-    void cancel() { solver.pending.clear(); elapsed=0; }
-    void clear() { cancel(); solver=FractureSolver{}; bases.clear(); bodies.clear(); }
-
-    PhysObject& add(std::unique_ptr<PhysObject> body, std::optional<float> baseY={})
+    static std::optional<PhysObject::Stroke> nextCrack(const PhysObject& mesh)
     {
-        if (!body) throw std::invalid_argument("Missing body");
-        if (!body->destructible) body->destructible.emplace();
-        auto& obj=*bodies.emplace_back(std::move(body));
-        if (baseY && touchesBase(obj,*baseY)) bases.emplace(&obj,*baseY);
-        return obj;
+        if (!mesh.destructible || !mesh.destructible->solver ||
+            !mesh.destructible->solver->active()) return {};
+        const auto& tip=mesh.destructible->solver->pending.front();
+        const double a=mesh.rotation()*std::numbers::pi/180.;
+        const Point p=mesh.pivot()+Destructible::rotate(tip.start,a);
+        return PhysObject::Stroke{p,p+Point(float(std::cos(tip.angle+a)),float(std::sin(tip.angle+a)))*tip.length};
     }
+
+    static void ProcessImpacts(float dt)
+    {
+        // split constructs temporary meshes and fragments, mutating the live registry.
+        const auto snapshot = Game::GetPhysObjects();
+        for (auto* mesh : snapshot)
+        {
+            if (!mesh->destructible) continue;
+            auto& component = *mesh->destructible;
+            if (component.pending.empty() && (!component.solver || !component.solver->active())) continue;
+            if (!component.solver) component.solver = std::make_shared<FractureSolver>();
+            auto& solver = *component.solver;
+            if (!solver.active())
+            {
+                component.source=worldHit(*mesh,component.pending.front());
+                component.pending.pop_front();
+                const auto& source=component.source;
+                const FractureSolver::Sample sample{source.point,source.direction,1};
+                solver.beginContact(*mesh,{&sample,1},source.energy,Game::config.seed);
+                for (auto& tip : solver.pending) tip.owner = mesh;
+                component.credit=1;
+            }
+            else transformTips(solver,*mesh,false);
+            const auto hit=component.source;
+            const auto before=Game::SpawnedObjects().size();
+            component.credit=std::min(8.,component.credit+dt*120.);
+            while (solver.active() && component.credit>=1)
+            {
+                component.credit-=1;
+                advance(solver);
+                if (Game::SpawnedObjects().size()!=before) break;
+            }
+            // A split replaces the optional component. Reacquire it before continuing.
+            for (auto i=before;i<Game::SpawnedObjects().size();++i)
+            {
+                auto& part=*Game::SpawnedObjects()[i];
+                auto owns=[&](const auto& tip){return tip.owner==&part;};
+                if (std::none_of(solver.pending.begin(),solver.pending.end(),owns)) continue;
+                auto child=std::make_shared<FractureSolver>(solver);
+                std::erase_if(child->pending,[&](const auto& tip){return !owns(tip);});
+                std::erase_if(solver.pending,owns);
+                transformTips(*child,part,true);
+                part.destructible->solver=std::move(child);
+            }
+            transformTips(solver,*mesh,true);
+            if (hit.motionEnergy>0 && Game::SpawnedObjects().size()>before)
+            {
+                mesh->destructible->source.motionEnergy=0;
+                // Only fixed targets need a release impulse. A dynamic parent
+                // already received its impulse from the contact solver.
+                std::vector<Physics::Body*> released;
+                auto include=[&](PhysObject& part){
+                    if (part.body && !part.body->fixed) released.push_back(&*part.body);
+                };
+                include(*mesh);
+                for (auto i=before;i<Game::SpawnedObjects().size();++i)
+                    include(*Game::SpawnedObjects()[i]);
+                const Physics::Vec n{hit.direction.x,-hit.direction.y};
+                const Physics::Vec p{hit.point.x/Physics::scale,
+                    (Game::window_height-hit.point.y)/Physics::scale};
+                double mass=0,inertia=0;
+                for (auto* b:released)
+                {
+                    const auto r=p-b->position;
+                    const double lever=r.x*n.y-r.y*n.x;
+                    mass+=b->mass;
+                    inertia+=b->mass+b->mass*b->mass*lever*lever/b->inertia;
+                }
+                if (mass>0)
+                {
+                    const double speed=std::min(hit.impulse/mass,std::sqrt(2*hit.motionEnergy/inertia));
+                    for (auto* b:released) b->impulse(n*(speed*b->mass),p);
+                }
+            }
+        }
+    }
+
+    static bool anchored(const PhysObject& body)
+    {
+        return body.destructible && body.destructible->baseY.has_value();
+    }
+
+    void Tick(float dt) override { update(dt); }
+    bool active() const { return playback.active(); }
+    std::size_t count() const { return playback.count(); }
+    float remaining() const { return playback.remaining(); }
+    void cancel() { playback.pending.clear(); elapsed=0; }
 
     bool begin(PhysObject& body,std::span<const FractureSolver::Sample> samples,float energy,unsigned seed)
     {
         if (active()) return false;
-        if (std::none_of(bodies.begin(),bodies.end(),[&](const auto& p){return p.get()==&body;}))
-            throw std::invalid_argument("Body not owned by destruction system");
+        if (!body.destructible) throw std::invalid_argument("Missing Destructible");
         elapsed=0;
-        solver.beginContact(body,samples,energy,seed);
-        for (auto& tip:solver.pending) tip.owner=&body;
+        playback.beginContact(body,samples,energy,seed);
+        for (auto& tip:playback.pending) tip.owner=&body;
         return active();
     }
 
     std::optional<PhysObject::Stroke> preview() const
     {
-        if (!active()) return {};
-        return solver.preview(*solver.pending.front().owner);
+        if (!active() || !hasTarget()) return {};
+        return playback.preview(*playback.pending.front().owner);
     }
 
     void step()
     {
         if (!active()) return;
-        auto& body=*solver.pending.front().owner;
-        auto result=solver.advance(body,true);
-        collect(body,result);
+        if (!hasTarget()) { cancel(); return; }
+        advance(playback);
     }
 
     // Seconds from the game loop. Bound catch-up work after a long frame.
@@ -185,14 +349,15 @@ public:
 
     std::size_t cut(Point from,Point to)
     {
-        const auto n=bodies.size();
+        const auto bodies=Game::GetPhysObjects();
         std::size_t rejected=0;
-        for (std::size_t i=0;i<n;++i)
+        for (std::size_t i=0;i<bodies.size();++i)
         {
             auto& body=*bodies[i];
+            if (!body.destructible) continue;
             auto result=body.split(from,to);
             if (result.status==Status::TooSmall) ++rejected;
-            collect(body,result);
+            collect(body,result,playback);
         }
         return rejected;
     }
